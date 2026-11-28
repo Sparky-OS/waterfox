@@ -805,9 +805,16 @@ bool ClientWebGLContext::StereoCameraPresents() const {
 // a choice of the page's site. A canvas in a worker follows the preference.
 bool ClientWebGLContext::UpdateStereoCameraSite() {
   bool allowed = StaticPrefs::webgl_stereo_camera_enabled();
+  bool x3dViewer = false;
   if (NS_IsMainThread() && mCanvasElement) {
+    nsIPrincipal* principal = mCanvasElement->NodePrincipal();
+    nsAutoCString origin;
+    principal->GetOriginNoSuffix(origin);
+    x3dViewer = origin.EqualsLiteral("resource://x3d.viewer");
+    if (x3dViewer) {
+      allowed = false;
+    }
     if (RefPtr<PermissionManager> perms = PermissionManager::GetInstance()) {
-      nsIPrincipal* principal = mCanvasElement->NodePrincipal();
       uint32_t perm = nsIPermissionManager::UNKNOWN_ACTION;
       if (NS_SUCCEEDED(perms->TestPermissionFromPrincipal(
               principal, "stereo-camera"_ns, &perm))) {
@@ -827,7 +834,9 @@ bool ClientWebGLContext::UpdateStereoCameraSite() {
     uint32_t viewRatio = 0;
     if (!ReadStereoLimits(&sunk, &popped, &viewRatio) || sunk == 0) {
       allowed = false;
-      TellNoStereoLimits();
+      if (!x3dViewer) {
+        TellNoStereoLimits();
+      }
     }
   }
   mStereoCameraSiteAllowed = allowed;

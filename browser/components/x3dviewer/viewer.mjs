@@ -1,0 +1,66 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+import { inspectScene } from "./scenePolicy.mjs";
+
+const show = id => { document.getElementById(id).hidden = false; };
+const viewer = document.getElementById("viewer");
+const source = document.getElementById("source");
+let scene;
+try {
+  scene = inspectScene(Uint8Array.fromBase64(source.textContent), source.dataset.encoding);
+} catch (error) {
+  show("invalid");
+  console.error("X3D scene could not be read", error);
+} finally {
+  source.remove();
+}
+
+if (scene) {
+  for (const [id, shouldShow] of Object.entries(scene.warnings)) {
+    if (shouldShow) {
+      show(id);
+    }
+  }
+  if (!scene.warnings.links) {
+    await render(scene.text);
+  }
+}
+
+async function render(text) {
+  // X_ITE stores its own display preferences here. Their lifetime is this tab.
+  const settings = Object.create(null);
+  settings.removeItem = key => { delete settings[key]; };
+  Object.defineProperty(window, "localStorage", { value: settings });
+  document.addEventListener("securitypolicyviolation", event => {
+    show(event.blockedURI === "eval" ? "scripts" : "resources");
+  });
+  const canvas = document.createElement("x3d-canvas");
+  canvas.setAttribute("splashScreen", "false");
+  canvas.setAttribute("contextMenu", "false");
+  canvas.setAttribute("notifications", "false");
+  viewer.append(canvas);
+
+  let browser;
+  try {
+    await import("./engine/x_ite.min.mjs");
+    await customElements.whenDefined("x3d-canvas");
+    browser = canvas.browser;
+    browser.setBrowserOption("LoadUrlObjects", false);
+  } catch (error) {
+    show("engine-error");
+    console.error("X3D renderer could not start", error);
+    return;
+  }
+  try {
+    const world = await browser.createX3DFromString(text);
+    await browser.replaceWorld(world);
+    document.addEventListener("MozX3DViewerCameraChanged", () => {
+      browser.addBrowserEvent();
+    });
+  } catch (error) {
+    show("invalid");
+    console.error("X3D scene could not be rendered", error);
+  }
+}

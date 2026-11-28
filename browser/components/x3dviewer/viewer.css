@@ -1,0 +1,37 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+
+:root {
+  color-scheme: light dark;
+  font: message-box;
+  background: Canvas;
+  color: CanvasText;
+}
+
+body {
+  margin: 0;
+}
+
+#viewer, x3d-canvas {
+  display: block;
+  width: 100vw;
+  height: 100vh;
+}
+
+#messages {
+  position: absolute;
+  inset: 0 0 auto;
+  text-align: center;
+  pointer-events: none;
+}
+
+#messages > p {
+  width: fit-content;
+  max-width: calc(100% - 3rem);
+  margin: 0.5rem auto;
+  padding: 0.5rem 0.75rem;
+  background: Canvas;
+  border: 1px solid GrayText;
+  border-radius: 0.375rem;
+}

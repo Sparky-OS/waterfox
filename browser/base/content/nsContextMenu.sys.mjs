@@ -1120,8 +1120,19 @@ export class nsContextMenu {
     );
     // A WebGL scene drawn once per eye from its own camera, for the page's
     // site (Sparky Stereo OS).
-    this.showItem("context-canvas-stereo", this.onCanvas);
-    if (this.onCanvas) {
+    const x3dViewer = this.isX3DViewer();
+    this.showItem("context-canvas-stereo", this.onCanvas || x3dViewer);
+    if (this.onCanvas || x3dViewer) {
+      for (const [id, viewerLabel] of [
+        ["off", "x3d-viewer-use-webxr"],
+        ["on", "x3d-viewer-use-camera"],
+      ]) {
+        const item = this.window.document.getElementById(`context-canvas-stereo-${id}`);
+        this.window.document.l10n.setAttributes(
+          item,
+          x3dViewer ? viewerLabel : `main-context-menu-canvas-stereo-${id}`
+        );
+      }
       const on = this.canvasStereoOn();
       this.setItemAttr("context-canvas-stereo-on", "checked", on);
       this.setItemAttr("context-canvas-stereo-off", "checked", !on);
@@ -2637,6 +2648,10 @@ export class nsContextMenu {
 
   // The camera hack for the page's site: the site's choice, else
   // webgl.stereo-camera.enabled.
+  isX3DViewer() {
+    return this.principal?.originNoSuffix === "resource://x3d.viewer";
+  }
+
   canvasStereoOn() {
     const perm = Services.perms.testPermissionFromPrincipal(
       this.principal,
@@ -2648,15 +2663,19 @@ export class nsContextMenu {
     if (perm == Services.perms.DENY_ACTION) {
       return false;
     }
-    return Services.prefs.getBoolPref("webgl.stereo-camera.enabled", false);
+    return !this.isX3DViewer() && Services.prefs.getBoolPref("webgl.stereo-camera.enabled", false);
   }
 
   setCanvasStereo(on) {
     Services.perms.addFromPrincipal(
       this.principal,
       "stereo-camera",
-      on ? Services.perms.ALLOW_ACTION : Services.perms.DENY_ACTION
+      on ? Services.perms.ALLOW_ACTION : Services.perms.DENY_ACTION,
+      this.isX3DViewer() ? Services.perms.EXPIRE_SESSION : Services.perms.EXPIRE_NEVER
     );
+    if (this.isX3DViewer()) {
+      this.actor.sendAsyncMessage("ContextMenu:X3DViewerCameraChanged");
+    }
   }
 
   openStereoDisplaySettings() {

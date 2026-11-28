@@ -505,6 +505,11 @@ static const nsDefaultMimeTypeEntry defaultMimeEntries[] = {
     {TEXT_PLAIN, "properties"},
     {TEXT_PLAIN, "locale"},
     {TEXT_PLAIN, "ftl"},
+#ifndef MOZ_WIDGET_ANDROID
+    {"model/x3d+xml", "x3d"},
+    {"model/x3d-vrml", "x3dv"},
+    {"model/x3d+json", "x3dj"},
+#endif
 #if defined(MOZ_WMF)
     {VIDEO_MP4, "mp4"},
     {AUDIO_MP4, "m4a"},

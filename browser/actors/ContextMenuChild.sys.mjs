@@ -46,6 +46,13 @@ export class ContextMenuChild extends JSWindowActorChild {
 
   receiveMessage(message) {
     switch (message.name) {
+      case "ContextMenu:X3DViewerCameraChanged": {
+        if (this.document.nodePrincipal.originNoSuffix === "resource://x3d.viewer") {
+          this.document.dispatchEvent(new this.contentWindow.Event("MozX3DViewerCameraChanged"));
+        }
+        break;
+      }
+
       case "ContextMenu:GetFrameTitle": {
         let target = lazy.ContentDOMReference.resolve(
           message.data.targetIdentifier

@@ -560,3 +560,18 @@ main-context-menu-pdfjs-delete-page =
 
 main-context-menu-pdfjs-save-page =
     .label = Save selection as…
+
+## Built-in X3D document viewer
+
+x3d-viewer-title = X3D Viewer
+x3d-viewer-invalid = This file could not be read as an X3D scene. Check that the file is complete and uses the indicated encoding.
+x3d-viewer-read-error = The X3D scene could not be loaded. Try opening the file again.
+x3d-viewer-too-large = This X3D scene exceeds the viewer’s 32 MiB file limit.
+x3d-viewer-scripts-blocked = The viewer disabled this scene’s scripts.
+x3d-viewer-resources-blocked = The viewer disabled this scene’s external resources.
+x3d-viewer-links-blocked = The viewer could not open this scene because it contains links that can navigate out of the viewer.
+x3d-viewer-engine-error = The X3D renderer did not start. Check that WebGL is available in the browser.
+x3d-viewer-use-webxr =
+    .label = WebXR
+x3d-viewer-use-camera =
+    .label = Camera hack
