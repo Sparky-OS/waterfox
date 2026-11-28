@@ -49,6 +49,9 @@ export class X3DStreamConverter {
   }
 
   asyncConvertData(type, _toType, listener, channel) {
+    if (channel instanceof Ci.nsIChannel) {
+      channel.QueryInterface(Ci.nsIChannel);
+    }
     this.getConvertedType(type, channel);
     this.#encoding = MIME_ENCODINGS.get(type);
     this.#listener = listener;
