@@ -564,6 +564,8 @@ main-context-menu-pdfjs-save-page =
 ## Built-in X3D document viewer
 
 x3d-viewer-title = X3D Viewer
+x3d-viewer-start-xr = Start WebXR
+x3d-viewer-activate-sound = Activate sound
 x3d-viewer-invalid = This file could not be read as an X3D scene. Check that the file is complete and uses the indicated encoding.
 x3d-viewer-read-error = The X3D scene could not be loaded. Try opening the file again.
 x3d-viewer-too-large = This X3D scene exceeds the viewer’s 32 MiB file limit.

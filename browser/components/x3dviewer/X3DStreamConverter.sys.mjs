@@ -103,7 +103,8 @@ export class X3DStreamConverter {
   onStopRequest(request, status) {
     try {
       const localization = new Localization(["browser/browserContext.ftl"], true);
-      const [title, invalid, readError, tooLarge, scripts, resources, links, engineError] =
+      const [title, invalid, readError, tooLarge, scripts, resources, links,
+        engineError, startXr, stopXr, activateSound] =
         localization.formatValuesSync([
           "x3d-viewer-title",
           "x3d-viewer-invalid",
@@ -113,6 +114,9 @@ export class X3DStreamConverter {
           "x3d-viewer-resources-blocked",
           "x3d-viewer-links-blocked",
           "x3d-viewer-engine-error",
+          "x3d-viewer-start-xr",
+          "stereo-xr-exit",
+          "x3d-viewer-activate-sound",
         ]).map(escapeText);
       const error = this.#tooLarge
         ? tooLarge
@@ -130,6 +134,7 @@ export class X3DStreamConverter {
         data = scene.toBase64();
       }
       const page = `<!doctype html>
+<html lang="${Services.locale.appLocaleAsBCP47}">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
 <link rel="stylesheet" href="${VIEWER}viewer.css">
@@ -143,7 +148,8 @@ export class X3DStreamConverter {
   <p id="links" hidden>${links}</p>
   ${error ? `<p>${error}</p>` : ""}
 </aside>
-${error ? "" : `<script id="source" type="application/octet-stream" data-encoding="${this.#encoding}">${data}</script>
+${error ? "" : `<template id="control-labels"><span>${startXr}</span><span>${stopXr}</span><span>${activateSound}</span></template>
+<script id="source" type="application/octet-stream" data-encoding="${this.#encoding}">${data}</script>
 <script type="module" src="${VIEWER}viewer.mjs"></script>`}`;
       const bytes = new TextEncoder().encode(page);
       const stream = Cc["@mozilla.org/io/arraybuffer-input-stream;1"].createInstance(

@@ -7,6 +7,9 @@ import { inspectScene } from "./scenePolicy.mjs";
 const show = id => { document.getElementById(id).hidden = false; };
 const viewer = document.getElementById("viewer");
 const source = document.getElementById("source");
+const labels = document.getElementById("control-labels");
+const [startXr, stopXr, activateSound] = [...labels.content.children].map(node => node.textContent);
+labels.remove();
 let scene;
 try {
   scene = inspectScene(Uint8Array.fromBase64(source.textContent), source.dataset.encoding);
@@ -48,6 +51,7 @@ async function render(text) {
     await customElements.whenDefined("x3d-canvas");
     browser = canvas.browser;
     browser.setBrowserOption("LoadUrlObjects", false);
+    localizeControls(canvas.shadowRoot, browser);
   } catch (error) {
     show("engine-error");
     console.error("X3D renderer could not start", error);
@@ -63,4 +67,22 @@ async function render(text) {
     show("invalid");
     console.error("X3D scene could not be rendered", error);
   }
+}
+
+function localizeControls(shadow, browser) {
+  const update = () => {
+    const controls = [
+      ["xr-button", browser.getSession() === window ? startXr : stopXr],
+      ["no-sound-button", activateSound],
+    ];
+    for (const [part, label] of controls) {
+      const button = shadow.querySelector(`[part~="${part}"]`);
+      if (button && button.title !== label) {
+        button.title = label;
+      }
+    }
+  };
+  const observer = new MutationObserver(update);
+  observer.observe(shadow, { subtree: true, childList: true, attributeFilter: ["title"] });
+  update();
 }
