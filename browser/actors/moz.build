@@ -153,6 +153,8 @@ FINAL_TARGET_FILES.actors += [
     "SwitchDocumentDirectionChild.sys.mjs",
     "WebRTCChild.sys.mjs",
     "WebRTCParent.sys.mjs",
+    "X3DViewerChild.sys.mjs",
+    "X3DViewerParent.sys.mjs",
 ]
 
 BROWSER_CHROME_MANIFESTS += [

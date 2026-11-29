@@ -2,7 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { inspectScene } from "./scenePolicy.mjs";
+import { hasScripts, readScene } from "./scenePolicy.mjs";
+import { useViewerResources } from "./viewerResources.mjs";
 
 const show = id => { document.getElementById(id).hidden = false; };
 const viewer = document.getElementById("viewer");
@@ -10,25 +11,26 @@ const source = document.getElementById("source");
 const labels = document.getElementById("control-labels");
 const [startXr, stopXr, activateSound] = [...labels.content.children].map(node => node.textContent);
 labels.remove();
-let scene;
+let text;
 try {
-  scene = inspectScene(Uint8Array.fromBase64(source.textContent), source.dataset.encoding);
+  if (document.getElementById("source-failed")) {
+    show("read-error");
+  } else {
+    text = readScene(source);
+    if (hasScripts(text, source.dataset.encoding)) {
+      show("scripts");
+    }
+  }
 } catch (error) {
-  show("invalid");
+  show(error instanceof RangeError ? "memory-error" : "invalid");
   console.error("X3D scene could not be read", error);
+  text = undefined;
 } finally {
   source.remove();
 }
 
-if (scene) {
-  for (const [id, shouldShow] of Object.entries(scene.warnings)) {
-    if (shouldShow) {
-      show(id);
-    }
-  }
-  if (!scene.warnings.links) {
-    await render(scene.text);
-  }
+if (text !== undefined) {
+  await render(text);
 }
 
 async function render(text) {
@@ -50,10 +52,19 @@ async function render(text) {
 
   let browser;
   try {
-    await import("./engine/x_ite.min.mjs");
+    const { default: engine } = await import("./engine/x_ite.min.mjs");
+    document.dispatchEvent(new Event("MozX3DViewerInitialize", { bubbles: true }));
+    const loadResource = window.loadX3DViewerResource;
+    const followFile = window.followX3DViewerFile;
+    delete window.loadX3DViewerResource;
+    delete window.followX3DViewerFile;
+    if (!loadResource) {
+      throw new Error("Viewer resource loader unavailable");
+    }
+    useViewerResources(engine, loadResource, followFile, show);
     await customElements.whenDefined("x3d-canvas");
     browser = canvas.browser;
-    browser.setBrowserOption("LoadUrlObjects", false);
+    browser.setBaseURL(location.href);
     localizeControls(canvas.shadowRoot, browser);
   } catch (error) {
     show("engine-error");
@@ -63,6 +74,9 @@ async function render(text) {
   try {
     const world = await browser.createX3DFromString(text);
     await browser.replaceWorld(world);
+    if (location.hash) {
+      browser.changeViewpoint(decodeURIComponent(location.hash.slice(1)));
+    }
     document.addEventListener("MozX3DViewerCameraChanged", () => {
       // The first present can replace the canvas renderer. Draw again after
       // that transition even for a scene with no animation or input.
@@ -71,7 +85,7 @@ async function render(text) {
       }
     });
   } catch (error) {
-    show("invalid");
+    show(error instanceof RangeError ? "memory-error" : "invalid");
     console.error("X3D scene could not be rendered", error);
   }
 }

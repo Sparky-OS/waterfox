@@ -858,6 +858,18 @@ let JSWINDOWACTORS = {
 
   // Sparky Stereo OS: the hint, the mode and the Exit control while an
   // immersive WebXR session shows the flat stereo display.
+  X3DViewer: {
+    parent: {
+      esModuleURI: "resource:///actors/X3DViewerParent.sys.mjs",
+    },
+    child: {
+      esModuleURI: "resource:///actors/X3DViewerChild.sys.mjs",
+      events: {
+        MozX3DViewerInitialize: { wantUntrusted: true },
+      },
+    },
+  },
+
   StereoXR: {
     child: {
       esModuleURI: "resource:///actors/StereoXRChild.sys.mjs",

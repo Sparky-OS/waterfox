@@ -2,15 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-const RESOURCE_NODES = new Set([
-  "AudioClip", "ExternProtoDeclare", "EXTERNPROTO", "ImageTexture",
-  "ImageCubeMapTexture", "ImageTexture3D", "Inline", "MovieTexture",
-  "PackagedShader", "ShaderPart", "ShaderProgram", "URLSoundSource",
-]);
-
-function sceneText(bytes, encoding) {
+function sceneDecoder(bytes, encoding) {
   if (encoding !== "xml") {
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true });
   }
   const [a, b, c, d] = bytes;
   const prefix = new TextDecoder().decode(bytes.subarray(0, 512));
@@ -21,27 +15,67 @@ function sceneText(bytes, encoding) {
   } else if ((a === 0xfe && b === 0xff) || (a === 0 && b === 60 && c === 0 && d === 63)) {
     charset = "utf-16be";
   }
-  return new TextDecoder(charset, { fatal: true }).decode(bytes);
+  return new TextDecoder(charset, { fatal: true });
 }
 
-export function inspectScene(bytes, encoding) {
-  const text = sceneText(bytes, encoding);
-  const warnings = { scripts: false, resources: false, links: false };
-  const observe = type => {
-    warnings.scripts ||= type === "Script";
-    warnings.resources ||= RESOURCE_NODES.has(type);
-    warnings.links ||= type === "Anchor";
-  };
+export function readScene(source) {
+  const parts = [];
+  const prefix = new Uint8Array(512);
+  let prefixLength = 0;
+  let decoder;
+  while (source.firstElementChild) {
+    const part = source.firstElementChild;
+    let bytes = Uint8Array.fromBase64(part.content.textContent);
+    part.remove();
+    if (!decoder) {
+      const used = Math.min(bytes.length, prefix.length - prefixLength);
+      prefix.set(bytes.subarray(0, used), prefixLength);
+      prefixLength += used;
+      if (prefixLength < prefix.length && source.firstElementChild) {
+        continue;
+      }
+      const head = prefix.subarray(0, prefixLength);
+      decoder = sceneDecoder(head, source.dataset.encoding);
+      parts.push(decoder.decode(head, { stream: true }));
+      bytes = bytes.subarray(used);
+    }
+    parts.push(decoder.decode(bytes, { stream: true }));
+  }
+  if (decoder) {
+    parts.push(decoder.decode());
+  }
+  return parts.join("");
+}
+
+export function hasScripts(text, encoding) {
+  // FileLoader supplies inflated bytes for a fetched Inline or ExternProto.
+  if (text instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(text);
+    const decoder = sceneDecoder(bytes, "xml");
+    let first;
+    for (let start = 0; !first && start < bytes.length; start += 4096) {
+      first = decoder.decode(bytes.subarray(start, start + 4096), { stream: true }).trimStart()[0];
+    }
+    if (!["<", "{", "#"].includes(first)) {
+      return false;
+    }
+    text = sceneDecoder(bytes, "xml").decode(bytes);
+  }
+  if (typeof text !== "string") {
+    return false;
+  }
+  if (!encoding) {
+    const first = text.trimStart()[0];
+    encoding = { "<": "xml", "{": "json", "#": "classic" }[first];
+  }
+
   switch (encoding) {
     case "xml": {
       const doc = new DOMParser().parseFromString(text, "application/xml");
       if (doc.documentElement?.localName !== "X3D") {
         throw new SyntaxError("Expected an X3D XML document");
       }
-      for (const node of doc.getElementsByTagName("*")) {
-        observe(node.localName);
-      }
-      break;
+      return doc.getElementsByTagNameNS("*", "Script").length !== 0;
     }
     case "json": {
       const { X3D } = JSON.parse(text);
@@ -51,26 +85,33 @@ export function inspectScene(bytes, encoding) {
       const pending = [X3D];
       while (pending.length) {
         for (const [key, value] of Object.entries(pending.pop())) {
-          observe(key);
+          if (key === "Script") {
+            return true;
+          }
           if (value && typeof value === "object") {
             pending.push(value);
           }
         }
       }
-      break;
+      return false;
     }
     case "classic": {
-      if (!/^#X3D V\d+\.\d+ utf8(?:\s|$)/.test(text)) {
+      if (!/^#(?:X3D V\d+\.\d+|VRML V2\.0) utf8(?:\s|$)/.test(text)) {
         throw new SyntaxError("Expected an X3D ClassicVRML document");
       }
-      // Strings and comments can contain node names without declaring one.
-      for (const token of text.matchAll(/"(?:\\[\s\S]|[^"\\])*"|#[^\r\n]*|[A-Za-z][\w-]*/g)) {
-        observe(token[0]);
+      let previous = "";
+      // Comments and strings can contain the word Script without declaring a node.
+      for (const [token] of text.matchAll(/"(?:\\[\s\S]|[^"\\])*"|#[^\r\n]*|[A-Za-z][\w-]*|[{}]/g)) {
+        if (token === "{" && previous === "Script") {
+          return true;
+        }
+        if (!token.startsWith("#")) {
+          previous = token;
+        }
       }
-      break;
+      return false;
     }
     default:
-      throw new SyntaxError("Unknown X3D encoding");
+      return false;
   }
-  return { text, warnings };
 }

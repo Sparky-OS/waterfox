@@ -9,8 +9,7 @@ const MIME_ENCODINGS = new Map([
   ["model/x3d+vrml", "classic"],
   ["model/x3d+json", "json"],
 ]);
-const MAX_SCENE_BYTES = 32 * 1024 * 1024;
-const CSP = `default-src 'none'; script-src ${VIEWER} 'wasm-unsafe-eval'; style-src ${VIEWER} 'unsafe-inline'; img-src ${VIEWER} data: blob:; font-src ${VIEWER}; connect-src ${VIEWER}; media-src data: blob:; base-uri 'none'; form-action 'none'`;
+const CSP = `default-src 'none'; script-src ${VIEWER} 'wasm-unsafe-eval'; style-src ${VIEWER} 'unsafe-inline'; img-src ${VIEWER} data: blob:; font-src ${VIEWER}; connect-src ${VIEWER} data: blob:; media-src data: blob:; base-uri 'none'; form-action 'none'`;
 
 function escapeText(value) {
   return value.replace(/[&<>]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[ch]);
@@ -25,9 +24,7 @@ export class X3DStreamConverter {
 
   #listener;
   #encoding;
-  #chunks = [];
-  #length = 0;
-  #tooLarge = false;
+  #offset = 0;
 
   getConvertedType(type, channel) {
     const uri = channel?.URI;
@@ -91,63 +88,68 @@ export class X3DStreamConverter {
       }
     }
     this.#listener.onStartRequest(request);
+    this.#write(request, this.#header());
   }
 
-  onDataAvailable(_request, inputStream, _offset, count) {
+  #write(request, text) {
+    const bytes = new TextEncoder().encode(text);
+    const stream = Cc["@mozilla.org/io/arraybuffer-input-stream;1"].createInstance(
+      Ci.nsIArrayBufferInputStream
+    );
+    stream.setData(bytes.buffer, 0, bytes.length);
+    this.#listener.onDataAvailable(request, stream, this.#offset, bytes.length);
+    this.#offset += bytes.length;
+  }
+
+  onDataAvailable(request, inputStream, _offset, count) {
     const input = Cc["@mozilla.org/binaryinputstream;1"].createInstance(
       Ci.nsIBinaryInputStream
     );
     input.setInputStream(inputStream);
-    if (this.#tooLarge || this.#length + count > MAX_SCENE_BYTES) {
-      this.#tooLarge = true;
-      this.#chunks = [];
-      while (count) {
-        const size = Math.min(count, 65536);
-        input.readByteArray(size);
-        count -= size;
-      }
-      return;
+    while (count > 0) {
+      const size = Math.min(count, 65536);
+      const chunk = new Uint8Array(size);
+      input.readArrayBuffer(size, chunk.buffer);
+      this.#write(request, `<template>${chunk.toBase64()}</template>`);
+      count -= size;
     }
-    const chunk = new Uint8Array(count);
-    input.readArrayBuffer(count, chunk.buffer);
-    this.#chunks.push(chunk);
-    this.#length += count;
   }
 
   onStopRequest(request, status) {
     try {
-      const localization = new Localization(["browser/browserContext.ftl"], true);
-      const [title, invalid, readError, tooLarge, scripts, resources, links,
-        engineError, startXr, stopXr, activateSound] =
-        localization.formatValuesSync([
-          "x3d-viewer-title",
-          "x3d-viewer-invalid",
-          "x3d-viewer-read-error",
-          "x3d-viewer-too-large",
-          "x3d-viewer-scripts-blocked",
-          "x3d-viewer-resources-blocked",
-          "x3d-viewer-links-blocked",
-          "x3d-viewer-engine-error",
-          "x3d-viewer-start-xr",
-          "stereo-xr-exit",
-          "x3d-viewer-activate-sound",
-        ]).map(escapeText);
-      const error = this.#tooLarge
-        ? tooLarge
-        : Components.isSuccessCode(status)
-          ? ""
-          : readError;
-      let data = "";
-      if (!error) {
-        const scene = new Uint8Array(this.#length);
-        let offset = 0;
-        for (const chunk of this.#chunks) {
-          scene.set(chunk, offset);
-          offset += chunk.length;
-        }
-        data = scene.toBase64();
-      }
-      const page = `<!doctype html>
+      const marker = Components.isSuccessCode(status)
+        ? ""
+        : '<template id="source-failed"></template>';
+      this.#write(request, `</div>${marker}<script type="module" src="${VIEWER}viewer.mjs"></script>`);
+      status = Cr.NS_OK;
+    } catch (error) {
+      console.error(error);
+      status = Cr.NS_ERROR_FAILURE;
+    } finally {
+      this.#listener.onStopRequest(request, status);
+      this.#listener = null;
+    }
+  }
+
+  #header() {
+    const localization = new Localization(["browser/browserContext.ftl"], true);
+    const [title, invalid, readError, memoryError, scripts, resources, resourceError, links,
+      engineError, startXr, stopXr, activateSound] =
+      localization.formatValuesSync([
+        "x3d-viewer-title",
+        "x3d-viewer-invalid",
+        "x3d-viewer-read-error",
+        "x3d-viewer-memory-error",
+        "x3d-viewer-scripts-blocked",
+        "x3d-viewer-resources-blocked",
+        "x3d-viewer-resource-error",
+        "x3d-viewer-links-blocked",
+        "x3d-viewer-engine-error",
+        "x3d-viewer-start-xr",
+        "stereo-xr-exit",
+        "x3d-viewer-activate-sound",
+      ]).map(escapeText);
+    return `<!doctype html>
 <html lang="${Services.locale.appLocaleAsBCP47}">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
@@ -157,29 +159,15 @@ export class X3DStreamConverter {
 <main id="viewer"></main>
 <aside id="messages" aria-live="polite">
   <p id="invalid" hidden>${invalid}</p>
+  <p id="read-error" hidden>${readError}</p>
+  <p id="memory-error" hidden>${memoryError}</p>
   <p id="engine-error" hidden>${engineError}</p>
   <p id="scripts" hidden>${scripts}</p>
   <p id="resources" hidden>${resources}</p>
+  <p id="resource-error" hidden>${resourceError}</p>
   <p id="links" hidden>${links}</p>
-  ${error ? `<p>${error}</p>` : ""}
 </aside>
-${error ? "" : `<template id="control-labels"><span>${startXr}</span><span>${stopXr}</span><span>${activateSound}</span></template>
-<script id="source" type="application/octet-stream" data-encoding="${this.#encoding}">${data}</script>
-<script type="module" src="${VIEWER}viewer.mjs"></script>`}`;
-      const bytes = new TextEncoder().encode(page);
-      const stream = Cc["@mozilla.org/io/arraybuffer-input-stream;1"].createInstance(
-        Ci.nsIArrayBufferInputStream
-      );
-      stream.setData(bytes.buffer, 0, bytes.length);
-      this.#listener.onDataAvailable(request, stream, 0, bytes.length);
-      status = Cr.NS_OK;
-    } catch (error) {
-      console.error(error);
-      status = Cr.NS_ERROR_FAILURE;
-    } finally {
-      this.#chunks = [];
-      this.#listener.onStopRequest(request, status);
-      this.#listener = null;
-    }
+<template id="control-labels"><span>${startXr}</span><span>${stopXr}</span><span>${activateSound}</span></template>
+<div id="source" hidden data-encoding="${this.#encoding}">`;
   }
 }

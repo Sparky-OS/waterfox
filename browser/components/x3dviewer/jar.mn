@@ -3,6 +3,7 @@ browser.jar:
   content/browser/x3dviewer/viewer.mjs (viewer.mjs)
   content/browser/x3dviewer/viewer.css (viewer.css)
   content/browser/x3dviewer/scenePolicy.mjs (scenePolicy.mjs)
+  content/browser/x3dviewer/viewerResources.mjs (viewerResources.mjs)
   content/browser/x3dviewer/engine/x_ite.min.mjs (../../../xite/dist/x_ite.min.mjs)
   content/browser/x3dviewer/engine/x_ite.css (../../../xite/dist/x_ite.css)
   content/browser/x3dviewer/engine/assets/components/ (../../../xite/dist/assets/components/*.min.js)
