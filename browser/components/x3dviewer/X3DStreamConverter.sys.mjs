@@ -41,6 +41,20 @@ export class X3DStreamConverter {
     ) {
       throw Components.Exception("Not an X3D document navigation", Cr.NS_ERROR_FAILURE);
     }
+    // DocumentLoadListener probes the conversion before the parent channel
+    // tees the body into the HTTP cache. Keep only the navigation in history.
+    if (Services.appinfo.processType === Ci.nsIXULRuntime.PROCESS_TYPE_DEFAULT &&
+        channel instanceof Ci.nsICachingChannel) {
+      let entry;
+      try {
+        entry = channel.cacheToken;
+      } catch (error) {
+        if (error.result !== Cr.NS_ERROR_NOT_AVAILABLE) {
+          throw error;
+        }
+      }
+      entry?.QueryInterface(Ci.nsICacheEntry).asyncDoom(null);
+    }
     return "text/html";
   }
 
