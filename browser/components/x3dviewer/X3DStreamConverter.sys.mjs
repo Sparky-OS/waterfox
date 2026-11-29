@@ -151,6 +151,7 @@ export class X3DStreamConverter {
 <html lang="${Services.locale.appLocaleAsBCP47}">
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
+<link rel="icon" href="${VIEWER}engine/assets/images/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="${VIEWER}viewer.css">
 <title>${title}</title>
 <main id="viewer"></main>
