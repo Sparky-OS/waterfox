@@ -2674,6 +2674,9 @@ export class nsContextMenu {
       this.isX3DViewer() ? Services.perms.EXPIRE_SESSION : Services.perms.EXPIRE_NEVER
     );
     if (this.isX3DViewer()) {
+      // The channel opened with the source URL before the viewer principal
+      // replaced it. Send that principal's permission to the renderer.
+      this.browser.frameLoader?.remoteTab?.transmitPermissionsForPrincipal(this.principal);
       this.actor.sendAsyncMessage("ContextMenu:X3DViewerCameraChanged");
     }
   }

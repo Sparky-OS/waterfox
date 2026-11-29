@@ -64,7 +64,16 @@ async function render(text) {
     const world = await browser.createX3DFromString(text);
     await browser.replaceWorld(world);
     document.addEventListener("MozX3DViewerCameraChanged", () => {
-      browser.addBrowserEvent();
+      // The first present can replace the canvas renderer. Draw again after
+      // that transition even for a scene with no animation or input.
+      let remaining = 3;
+      function redraw() {
+        browser.addBrowserEvent();
+        if (--remaining > 0) {
+          requestAnimationFrame(redraw);
+        }
+      }
+      requestAnimationFrame(redraw);
     });
   } catch (error) {
     show("invalid");
