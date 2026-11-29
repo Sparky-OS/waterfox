@@ -66,14 +66,9 @@ async function render(text) {
     document.addEventListener("MozX3DViewerCameraChanged", () => {
       // The first present can replace the canvas renderer. Draw again after
       // that transition even for a scene with no animation or input.
-      let remaining = 3;
-      function redraw() {
-        browser.addBrowserEvent();
-        if (--remaining > 0) {
-          requestAnimationFrame(redraw);
-        }
+      for (const delay of [0, 250, 500, 750, 1000]) {
+        setTimeout(() => browser.addBrowserEvent(), delay);
       }
-      requestAnimationFrame(redraw);
     });
   } catch (error) {
     show("invalid");
