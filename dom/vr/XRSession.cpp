@@ -726,6 +726,19 @@ void XRSession::StartFrame() {
     return;
   }
 
+  // The built-in X3D viewer's engine needs a viewer pose on its first
+  // callback. Queue that callback until the flat display's depth policy has
+  // arrived from the parent, without changing the cadence of author pages.
+  if (mFlatCanvas && !mFlatDepth.mReady &&
+      StaticPrefs::dom_vr_flat_eye_separation_mm() <= 0) {
+    nsAutoCString origin;
+    mFlatCanvas->NodePrincipal()->GetOriginNoSuffix(origin);
+    if (origin.EqualsLiteral("resource://x3d.viewer") &&
+        !GetWindowViews().mReady) {
+      return;
+    }
+  }
+
   // Determine timestamp for the callbacks
   TimeStamp nowTime = TimeStamp::Now();
   mozilla::TimeDuration duration = nowTime - mStartTimeStamp;
