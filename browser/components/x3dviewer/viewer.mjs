@@ -42,6 +42,9 @@ async function render(text) {
   const canvas = document.createElement("x3d-canvas");
   canvas.setAttribute("splashScreen", "false");
   canvas.setAttribute("contextMenu", "false");
+  // X_ITE prevents the default context menu even with its own menu off.
+  // Keep that listener from cancelling the browser's 3D Canvas menu.
+  viewer.addEventListener("contextmenu", event => event.stopPropagation(), { capture: true });
   canvas.setAttribute("notifications", "false");
   viewer.append(canvas);
 
