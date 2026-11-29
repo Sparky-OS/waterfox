@@ -100,8 +100,10 @@ export function hasScripts(text, encoding) {
         throw new SyntaxError("Expected an X3D ClassicVRML document");
       }
       let previous = "";
-      // Comments and strings can contain the word Script without declaring a node.
-      for (const [token] of text.matchAll(/"(?:\\[\s\S]|[^"\\])*"|#[^\r\n]*|[A-Za-z][\w-]*|[{}]/g)) {
+      // ClassicVRML also allows #/* … */# block comments. Keep whole names
+      // together so a name ending in "Script" does not look like that node.
+      const tokens = /#\/\*[\s\S]*?\*\/#|#[^\r\n]*|"(?:\\[\s\S]|[^"\\])*"|[^\s"#',.\[\]\\{}]+|[{}.[\]\\'"]/g;
+      for (const [token] of text.matchAll(tokens)) {
         if (token === "{" && previous === "Script") {
           return true;
         }
