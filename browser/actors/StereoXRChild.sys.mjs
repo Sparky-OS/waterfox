@@ -29,9 +29,22 @@ export class StereoXRChild extends JSWindowActorChild {
   #timer = 0;
   #bar = null;
   #unfitted = false;
+  #inlineWarnings = 0;
 
   handleEvent(event) {
-    if (event.type == "MozStereoXRUnfitted") {
+    if (event.type == "MozStereoXRInlineUnfitted") {
+      this.#inlineWarnings++;
+      if (!this.#bar) {
+        this.#show(true);
+      }
+    } else if (event.type == "MozStereoXRInlineEnd") {
+      if (this.#inlineWarnings) {
+        this.#inlineWarnings--;
+      }
+      if (!this.#inlineWarnings && this.#bar?.dataset.inline) {
+        this.#hide();
+      }
+    } else if (event.type == "MozStereoXRUnfitted") {
       this.#unfitted = true;
       try {
         this.#tellUnfitted();
@@ -48,6 +61,9 @@ export class StereoXRChild extends JSWindowActorChild {
     } else if (event.type == "MozStereoXREnd") {
       this.#unfitted = false;
       this.#hide();
+      if (this.#inlineWarnings) {
+        this.#show(true);
+      }
       this.#refocus = this.#focused;
       this.#focused = null;
       this.#restoreFocus();
@@ -111,10 +127,12 @@ export class StereoXRChild extends JSWindowActorChild {
     bar.prepend(line);
   }
 
-  #show() {
+  #show(inline = false) {
     this.#hide();
     const doc = this.document;
-    this.#focused = doc && doc.activeElement != doc.body ? doc.activeElement : null;
+    if (!inline) {
+      this.#focused = doc && doc.activeElement != doc.body ? doc.activeElement : null;
+    }
     const win = this.contentWindow;
     if (!doc || !win) {
       return;
@@ -151,6 +169,17 @@ export class StereoXRChild extends JSWindowActorChild {
     bar.id = "stereo-xr-bar";
     bar.className = "stereo-xr";
     bar.setAttribute("popover", "manual");
+    if (inline) {
+      bar.dataset.inline = "true";
+      bar.style.pointerEvents = "none";
+      this.#bar = bar;
+      this.#unfitted = true;
+      this.#tellUnfitted();
+      root.append(style, bar);
+      this.#popovers = [bar];
+      bar.showPopover();
+      return;
+    }
     const label = doc.createElement("span");
     label.textContent = modeName;
     const button = doc.createElement("button");

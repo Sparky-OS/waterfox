@@ -503,7 +503,10 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
 
   // Present to compositor
  private:
-  bool PresentInto(gl::SwapChain& swapChain);
+  bool PresentInto(gl::SwapChain& swapChain,
+                   const webgl::SwapChainOptions& options);
+  void ReadXRScene(const gl::MozFramebuffer& fb,
+                   const webgl::SwapChainOptions& options);
   bool PresentIntoXR(gl::SwapChain& swapChain, const gl::MozFramebuffer& xrFb);
   void PresentFlatXR(const gl::MozFramebuffer& xrFb,
                      layers::TextureType consumerType,

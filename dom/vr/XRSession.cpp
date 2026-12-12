@@ -519,14 +519,14 @@ double XRSession::FlatScenePlaneMm(const double aDefault) const {
   return mFlatScenePlaneMm;
 }
 
-// An immersive session on the flat display: the page draws the views the
+// A stereo session on the flat display: the page draws the views the
 // browser gives it, so the browser adds the two cameras, and their
 // separation and screen plane are fitted each frame so that every pixel stays
 // inside the person's depth limits, with the screen plane free: the nearest
 // pixel stands at the popped limit and the farthest at the sunk limit (the
 // rule for a scene where the edition adds the cameras). This takes, once a
 // frame, what the fit starts from: the nearest and the farthest pixel of the
-// last frame the host read (WebGLContext::PresentFlatXR, every pixel of its
+// last frame the host read (WebGLContext::ReadXRScene, every pixel of its
 // depth) and the person's limits for the window, from the compositor
 // (nsDisplayStereoDepth::LimitsFor, the one source; libstereo-policy's
 // default only where the compositor tells none). A page that draws with no
@@ -535,7 +535,10 @@ double XRSession::FlatScenePlaneMm(const double aDefault) const {
 void XRSession::FitFlatViews() {
   XRWebGLLayer* layer =
       mActiveRenderState ? mActiveRenderState->GetBaseLayer() : nullptr;
-  if (!layer || !layer->mWebGL || !mFlatCanvas) {
+  HTMLCanvasElement* canvas = mInlineStereo && mActiveRenderState
+                                  ? mActiveRenderState->GetOutputCanvas()
+                                  : mFlatCanvas.get();
+  if (!layer || !layer->mWebGL || !canvas) {
     return;
   }
   float nearest = 0, farthest = 0;
@@ -551,20 +554,29 @@ void XRSession::FitFlatViews() {
                state == webgl::StereoSceneState::NoDepthBuffer
                    ? "no depth buffer"
                    : "a depth buffer that cannot be read"));
-      nsContentUtils::LogSimpleConsoleError(
-          state == webgl::StereoSceneState::NoDepthBuffer
-              ? u"Stereo: this immersive session is shown flat on the 3D "
-                u"screen: its frames are drawn without a depth buffer, so the "
-                u"browser cannot fit its two views to the person's depth "
-                u"limits."_ns
-              : u"Stereo: this immersive session is shown flat on the 3D "
-                u"screen: the depth buffer of its frames cannot be read, so "
-                u"the browser cannot fit its two views to the person's depth "
-                u"limits."_ns,
-          "media"_ns, false, true);
-      if (Document* doc = mFlatCanvas->OwnerDoc()) {
+      if (mInlineStereo) {
+        nsContentUtils::LogSimpleConsoleError(
+            u"Stereo: this inline session is shown flat because its depth "
+            u"buffer is missing or unreadable."_ns,
+            "media"_ns, false, true);
+      } else {
+        nsContentUtils::LogSimpleConsoleError(
+            state == webgl::StereoSceneState::NoDepthBuffer
+                ? u"Stereo: this immersive session is shown flat on the 3D "
+                  u"screen: its frames are drawn without a depth buffer, so the "
+                  u"browser cannot fit its two views to the person's depth "
+                  u"limits."_ns
+                : u"Stereo: this immersive session is shown flat on the 3D "
+                  u"screen: the depth buffer of its frames cannot be read, so "
+                  u"the browser cannot fit its two views to the person's depth "
+                  u"limits."_ns,
+            "media"_ns, false, true);
+      }
+      if (Document* doc = canvas->OwnerDoc()) {
         nsContentUtils::DispatchEventOnlyToChrome(
-            doc, doc, u"MozStereoXRUnfitted"_ns, CanBubble::eYes,
+            doc, doc, mInlineStereo ? u"MozStereoXRInlineUnfitted"_ns
+                                    : u"MozStereoXRUnfitted"_ns,
+            CanBubble::eYes,
             Cancelable::eNo);
       }
     }
@@ -575,9 +587,9 @@ void XRSession::FitFlatViews() {
     // fit stands (none at first: the views are flat).
     return;
   }
-  nsIFrame* frame = mFlatCanvas->GetPrimaryFrame();
+  nsIFrame* frame = canvas->GetPrimaryFrame();
   if (!frame) {
-    if (PresShell* presShell = mFlatCanvas->OwnerDoc()->GetPresShell()) {
+    if (PresShell* presShell = canvas->OwnerDoc()->GetPresShell()) {
       frame = presShell->GetRootFrame();
     }
   }
@@ -697,7 +709,14 @@ XRSession::WindowViews XRSession::GetWindowViews() const {
   }
   const double viewer = mFlatDepth.mViewingDistanceMm;
   double separation, plane;
-  if (IsImmersive() && StaticPrefs::dom_vr_flat_scene_plane()) {
+  if (mInlineStereo) {
+    // The lens frames the canvas. Fit in output pixels, as in the immersive
+    // case, so narrowing the canvas never changes the screen's limits.
+    const int32_t output = widget::StereoDepthProcessLimits::sOutputWidth;
+    const double outputMm =
+        (output > 0 ? output : screenPixels.width) * 25.4 / dpi;
+    FlatFit(outputMm, viewer, &separation, &plane);
+  } else if (IsImmersive() && StaticPrefs::dom_vr_flat_scene_plane()) {
     // An immersive session: this frame's fit (FlatFit), the separation and
     // the plane both from the person's limits and the frame's depth.
     FlatFit(width, viewer, &separation, &plane);
@@ -708,22 +727,7 @@ XRSession::WindowViews XRSession::GetWindowViews() const {
   } else {
     plane = FlatScenePlaneMm(1000.0);
     const double windowWidth = width * plane / viewer;
-    // The limits are the screen's, in pixels of a view as wide as the
-    // output the window is on, so the separation is a share of the window
-    // that is the output's width over the width the window is shown at:
-    // the canvas of an inline session is shown at its own width. A unit
-    // conversion, never the window's size alone.
-    const int32_t processOutput =
-        widget::StereoDepthProcessLimits::sOutputWidth;
-    const double outputWidth = processOutput > 0
-                                   ? double(processOutput)
-                                   : double(screenPixels.width);
-    const double shownWidth =
-        IsImmersive() ? outputWidth : double(pixels.width);
-    separation = shownWidth > 0
-                     ? mFlatDepth.mSunkPx / 1920.0 * windowWidth *
-                           outputWidth / shownWidth
-                     : 0.0;
+    separation = mFlatDepth.mSunkPx / 1920.0 * windowWidth;
   }
   const double windowWidth = width * plane / viewer;
   const double windowHeight = height * plane / viewer;
@@ -847,7 +851,7 @@ void XRSession::StartFrame() {
                                        true);
     const float a = projection._33 * projection._34;
     baseLayer->mWebGL->SetXRDepthTerms(a, projection._43 - a * projection._44);
-    if (mFlatCanvas && IsImmersive()) {
+    if (mInlineStereo || (mFlatCanvas && IsImmersive())) {
       FitFlatViews();
       baseLayer->mWebGL->AskStereoScene();
     }
@@ -1021,6 +1025,13 @@ void XRSession::ExitPresentInternal() {
     if (HTMLCanvasElement* canvas = mActiveRenderState->GetOutputCanvas()) {
       if (const auto& webgl = canvas->GetWebGLContext()) {
         webgl->SetInlineStereo(false);
+      }
+      if (mFlatUnfittedTold) {
+        Document* doc = canvas->OwnerDoc();
+        nsContentUtils::DispatchEventOnlyToChrome(
+            doc, doc, u"MozStereoXRInlineEnd"_ns, CanBubble::eYes,
+            Cancelable::eNo);
+        mFlatUnfittedTold = false;
       }
     }
   }

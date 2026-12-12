@@ -561,6 +561,8 @@ void ClientWebGLContext::Present(WebGLFramebufferJS* const xrFb,
     asyncOptions.flatXR = true;
     asyncOptions.stereoMode = uint8_t(StereoMode::LEFT_RIGHT);
   } else if (!xrFb && mInlineStereo) {
+    asyncOptions.stereoDepthA = mXRDepthA;
+    asyncOptions.stereoDepthNumerator = mXRDepthNumerator;
     asyncOptions.stereoMode = uint8_t(StereoMode::LEFT_RIGHT);
   } else if (!xrFb && StereoCameraPresents()) {
     // The camera hack: both eyes, full side by side, left eye first.

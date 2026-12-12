@@ -877,6 +877,8 @@ let JSWINDOWACTORS = {
         MozStereoXRStart: {},
         MozStereoXREnd: {},
         MozStereoXRUnfitted: {},
+        MozStereoXRInlineUnfitted: {},
+        MozStereoXRInlineEnd: {},
         fullscreenchange: {},
       },
     },

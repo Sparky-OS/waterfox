@@ -148,7 +148,7 @@ already_AddRefed<XRViewerPose> XRFrame::GetViewerPose(
         mSession->PooledViewerPose(gfx::Matrix4x4Double(), emulatedPosition);
     for (int32_t eye = 0; eye < gfx::VRDisplayState::NumEyes; eye++) {
       const gfx::Point3D& offset = windowViews.mOffset[eye];
-      viewerPose->GetEye(eye)->Update(
+      viewerPose->GetEye(eye)->UpdateFlat(
           gfx::PointDouble3D(offset.x, offset.y, offset.z),
           gfx::QuaternionDouble(),
           windowViews.mFieldOfView[eye].ConstructProjectionMatrix(

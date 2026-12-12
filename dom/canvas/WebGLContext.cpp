@@ -2040,13 +2040,18 @@ void WebGLContext::EstimateStereoPlane() {
 
 // For an overview of how WebGL compositing works, see:
 // https://wiki.mozilla.org/Platform/GFX/WebGL/Compositing
-bool WebGLContext::PresentInto(gl::SwapChain& swapChain) {
+bool WebGLContext::PresentInto(gl::SwapChain& swapChain,
+                               const webgl::SwapChainOptions& options) {
   OnEndOfFrame();
 
   if (!ValidateAndInitFB(nullptr)) return false;
 
   if (mStereoCamera) {
     EstimateStereoPlane();
+  } else if (options.stereoDepthNumerator != 0.0f) {
+    // Inline stereo draws both views directly into the canvas. Read its
+    // depth before presenting invalidates the default framebuffer.
+    ReadXRScene(*mDefaultFB, options);
   }
 
   const auto size = mDefaultFB->mSize;
@@ -2325,7 +2330,7 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
   if (maybeFB) {
     valid = PresentIntoXR(*swapChain, *maybeFB);
   } else if (swapChain != &mFlatXRSwapChain) {
-    valid = PresentInto(*swapChain);
+    valid = PresentInto(*swapChain, options);
   }
   if (!valid) {
     EnsureContextLostRemoteTextureOwner(options);
@@ -2345,20 +2350,20 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
   }
 }
 
-void WebGLContext::PresentFlatXR(const gl::MozFramebuffer& fb,
-                                 const layers::TextureType consumerType,
-                                 const webgl::SwapChainOptions& options) {
+void WebGLContext::ReadXRScene(const gl::MozFramebuffer& fb,
+                               const webgl::SwapChainOptions& options) {
   // The scene the session drew, for the flat display's views
   // (XRSession::FitFlatViews fits them to it once a frame): every frame, every
   // pixel of its depth, decoded with the depth terms of the session's own
   // projection.
-  if (StaticPrefs::webgl_stereo_camera_scene_plane() &&
+  if ((!options.flatXR || StaticPrefs::webgl_stereo_camera_scene_plane()) &&
       options.stereoDepthNumerator != 0.0f) {
     mStereoXRPresents++;
     mSceneWatch = true;
     float nearest = 0, farthest = 0;
     webgl::StereoSceneState state;
-    if (!mStereoSceneFB && !fb.HasDepth()) {
+    if (!mStereoSceneFB &&
+        (!fb.HasDepth() || (!options.flatXR && !mOptions.depth))) {
       state = webgl::StereoSceneState::NoDepthBuffer;
     } else if (mStereoSceneFB
                    ? ReadSceneRangeFromFB(mStereoSceneFB, mStereoSceneSize,
@@ -2392,6 +2397,12 @@ void WebGLContext::PresentFlatXR(const gl::MozFramebuffer& fb,
              double(mSceneFarthest),
              mStereoSceneFB ? " (the page's framebuffer)" : ""));
   }
+}
+
+void WebGLContext::PresentFlatXR(const gl::MozFramebuffer& fb,
+                                 const layers::TextureType consumerType,
+                                 const webgl::SwapChainOptions& options) {
+  ReadXRScene(fb, options);
   InitSwapChain(*gl, mFlatXRSwapChain, consumerType, true);
   const auto colorSpace = ToColorSpace2ForOutput(mDrawingBufferColorSpace);
   auto presenter = mFlatXRSwapChain.Acquire(fb.mSize, colorSpace,
