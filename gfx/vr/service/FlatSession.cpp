@@ -48,12 +48,9 @@ bool FlatSession::Initialize(mozilla::gfx::VRSystemState& aSystemState,
   // The content process replaces the eyes' fields of view and resolution
   // with the window the screen makes (dom/vr/XRSession.cpp); these stand for
   // a 16:9 screen until then.
-  const float eyeOffset =
-      0.0005f * float(StaticPrefs::dom_vr_flat_eye_separation_mm());
   for (uint32_t eye = 0; eye < VRDisplayState::NumEyes; eye++) {
     state.eyeFOV[eye] = VRFieldOfView(16.9, 26.3, 16.9, 26.3);
-    state.eyeTranslation[eye].x =
-        eye == VRDisplayState::Eye_Left ? -eyeOffset : eyeOffset;
+    state.eyeTranslation[eye].x = 0.0f;
   }
   state.eyeResolution.width = 1920;
   state.eyeResolution.height = 1080;

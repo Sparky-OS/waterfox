@@ -676,78 +676,54 @@ XRSession::WindowViews XRSession::GetWindowViews() const {
 
   WindowViews views;
   views.mEyeResolution = pixels;
-  double viewer = StaticPrefs::dom_vr_flat_viewer_distance_mm();
-  double separation = StaticPrefs::dom_vr_flat_eye_separation_mm();
-  double plane = viewer;
-  if (separation <= 0) {
-    // The depth of the display (WebXR is in metres, the display's depth in
-    // pixels of a 1920 wide view): the screen's own size (that of the
-    // display, not of an inline canvas) decides what is comfortable; no
-    // choice of the browser scales it.
-    const int32_t kind = 0;
-    const uint32_t strength = 100;
-    const gfx::IntSize screenPixels =
-        screen ? screen->GetRect().Size().ToUnknownSize() : pixels;
-    const int32_t screenWidthMm =
-        sizeKnown ? int32_t(lround(screenPixels.width * 25.4 / dpi)) : 0;
-    const int32_t screenHeightMm =
-        sizeKnown ? int32_t(lround(screenPixels.height * 25.4 / dpi)) : 0;
-    const uint64_t key = (uint64_t(kind) << 60) ^
-                         (uint64_t(screenWidthMm & 0xfffff) << 40) ^
-                         (uint64_t(screenHeightMm & 0xfffff) << 20) ^
-                         uint64_t(strength) ^ 0x1000000000000000ull;
-    if (key != mFlatDepthAsked) {
-      AskFlatDepth(kind, screenWidthMm, screenHeightMm, strength, key);
-    }
-    if (!mFlatDepth.mReady) {
-      views.mReady = false;
-      return views;
-    }
-    if (viewer <= 0) {
-      viewer = mFlatDepth.mViewingDistanceMm;
-    }
-    // The screen plane: where an object has no parallax, in the page's world.
-    // The window is that far away and as large as keeps the view's angle, and
-    // the eyes are apart by the display's far parallax (its sunk limit) as a
-    // fraction of that window: an object at distance z has a parallax of
-    // that fraction of the window times (1 - plane / z), so it sinks
-    // towards the far limit and pops in front of the plane.
-    if (IsImmersive() && StaticPrefs::dom_vr_flat_scene_plane()) {
-      // An immersive session: this frame's fit (FlatFit), the separation and
-      // the plane both from the person's limits and the frame's depth.
-      FlatFit(width, viewer, &separation, &plane);
-      MOZ_LOG(gWebXRFlatLog, LogLevel::Verbose,
-              ("views: separation %.3f mm, screen plane %.1f mm (screen %.1f "
-               "mm wide seen from %.1f mm)",
-               separation, plane, width, viewer));
-    } else {
-      plane = FlatScenePlaneMm(1000.0);
-      const double windowWidth = width * plane / viewer;
-      // The limits are the screen's, in pixels of a view as wide as the
-      // output the window is on, so the separation is a share of the window
-      // that is the output's width over the width the window is shown at:
-      // the canvas of an inline session is shown at its own width. A unit
-      // conversion, never the window's size alone.
-      const int32_t processOutput =
-          widget::StereoDepthProcessLimits::sOutputWidth;
-      const double outputWidth = processOutput > 0
-                                     ? double(processOutput)
-                                     : double(screenPixels.width);
-      const double shownWidth =
-          IsImmersive() ? outputWidth : double(pixels.width);
-      separation = shownWidth > 0
-                       ? mFlatDepth.mSunkPx / 1920.0 * windowWidth *
-                             outputWidth / shownWidth
-                       : 0.0;
-    }
-    // the window as the eyes at the plane see it
+  const int32_t kind = 0;
+  const uint32_t strength = 100;
+  const gfx::IntSize screenPixels =
+      screen ? screen->GetRect().Size().ToUnknownSize() : pixels;
+  const int32_t screenWidthMm =
+      sizeKnown ? int32_t(lround(screenPixels.width * 25.4 / dpi)) : 0;
+  const int32_t screenHeightMm =
+      sizeKnown ? int32_t(lround(screenPixels.height * 25.4 / dpi)) : 0;
+  const uint64_t key = (uint64_t(kind) << 60) ^
+                       (uint64_t(screenWidthMm & 0xfffff) << 40) ^
+                       (uint64_t(screenHeightMm & 0xfffff) << 20) ^
+                       uint64_t(strength) ^ 0x1000000000000000ull;
+  if (key != mFlatDepthAsked) {
+    AskFlatDepth(kind, screenWidthMm, screenHeightMm, strength, key);
+  }
+  if (!mFlatDepth.mReady) {
+    views.mReady = false;
+    return views;
+  }
+  const double viewer = mFlatDepth.mViewingDistanceMm;
+  double separation, plane;
+  if (IsImmersive() && StaticPrefs::dom_vr_flat_scene_plane()) {
+    // An immersive session: this frame's fit (FlatFit), the separation and
+    // the plane both from the person's limits and the frame's depth.
+    FlatFit(width, viewer, &separation, &plane);
+    MOZ_LOG(gWebXRFlatLog, LogLevel::Verbose,
+            ("views: separation %.3f mm, screen plane %.1f mm (screen %.1f "
+             "mm wide seen from %.1f mm)",
+             separation, plane, width, viewer));
   } else {
-    // The expert's own physical separation: the screen at the viewer's
-    // distance (700 mm unless set), as before the display's depth.
-    if (viewer <= 0) {
-      viewer = 700.0;
-    }
-    plane = viewer;
+    plane = FlatScenePlaneMm(1000.0);
+    const double windowWidth = width * plane / viewer;
+    // The limits are the screen's, in pixels of a view as wide as the
+    // output the window is on, so the separation is a share of the window
+    // that is the output's width over the width the window is shown at:
+    // the canvas of an inline session is shown at its own width. A unit
+    // conversion, never the window's size alone.
+    const int32_t processOutput =
+        widget::StereoDepthProcessLimits::sOutputWidth;
+    const double outputWidth = processOutput > 0
+                                   ? double(processOutput)
+                                   : double(screenPixels.width);
+    const double shownWidth =
+        IsImmersive() ? outputWidth : double(pixels.width);
+    separation = shownWidth > 0
+                     ? mFlatDepth.mSunkPx / 1920.0 * windowWidth *
+                           outputWidth / shownWidth
+                     : 0.0;
   }
   const double windowWidth = width * plane / viewer;
   const double windowHeight = height * plane / viewer;
@@ -884,8 +860,7 @@ void XRSession::StartFrame() {
   // The built-in X3D viewer's engine needs a viewer pose on its first
   // callback. Queue that callback until the flat display's depth policy has
   // arrived from the parent, without changing the cadence of author pages.
-  if (mFlatCanvas && !mFlatDepth.mReady &&
-      StaticPrefs::dom_vr_flat_eye_separation_mm() <= 0) {
+  if (mFlatCanvas && !mFlatDepth.mReady) {
     nsAutoCString origin;
     mFlatCanvas->NodePrincipal()->GetOriginNoSuffix(origin);
     if (origin.EqualsLiteral("resource://x3d.viewer") &&
