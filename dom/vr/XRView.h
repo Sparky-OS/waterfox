@@ -24,6 +24,14 @@ class XRView final : public nsWrapperCache {
   void Update(const gfx::PointDouble3D& aPosition,
               const gfx::QuaternionDouble& aOrientation,
               const gfx::Matrix4x4& aProjectionMatrix);
+  // The flat stereo display fits its views to every frame, so a pooled view's
+  // projection changes from one use to the next: this marks the page's copy
+  // of the matrix to be remade when it does. Update() assigns the matrix
+  // before comparing it, so it never marks a change (a headset's views keep
+  // that behaviour unchanged).
+  void UpdateFlat(const gfx::PointDouble3D& aPosition,
+                  const gfx::QuaternionDouble& aOrientation,
+                  const gfx::Matrix4x4& aProjectionMatrix);
   // WebIDL Boilerplate
   nsISupports* GetParentObject() const { return mParent; }
   JSObject* WrapObject(JSContext* aCx,

@@ -45,6 +45,16 @@ void XRView::Update(const gfx::PointDouble3D& aPosition,
   }
 }
 
+void XRView::UpdateFlat(const gfx::PointDouble3D& aPosition,
+                        const gfx::QuaternionDouble& aOrientation,
+                        const gfx::Matrix4x4& aProjectionMatrix) {
+  const bool changed = aProjectionMatrix != mProjectionMatrix;
+  Update(aPosition, aOrientation, aProjectionMatrix);
+  if (changed) {
+    mProjectionNeedsUpdate = true;
+  }
+}
+
 XREye XRView::Eye() const { return mEye; }
 
 void XRView::GetProjectionMatrix(JSContext* aCx,

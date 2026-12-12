@@ -121,8 +121,15 @@ already_AddRefed<XRViewerPose> XRFrame::GetViewerPose(
                                          : displayInfo.mDisplayState.eyeFOV[eye];
       gfx::Matrix4x4 projection =
           fov.ConstructProjectionMatrix(depthNear, depthFar, true);
-      viewerPose->GetEye(viewIndex)->Update(eyePosition, eyeRotation,
-                                            projection);
+      if (flat) {
+        // Each frame's views are fitted (XRSession::FlatFit): the page's
+        // copy of a pooled view's projection is remade when it changes.
+        viewerPose->GetEye(viewIndex)->UpdateFlat(eyePosition, eyeRotation,
+                                                  projection);
+      } else {
+        viewerPose->GetEye(viewIndex)->Update(eyePosition, eyeRotation,
+                                              projection);
+      }
     };
 
     updateEye(0, gfx::VRDisplayState::Eye_Left);
