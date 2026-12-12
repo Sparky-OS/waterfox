@@ -44,7 +44,7 @@ class WebGLParent : public PWebGLParent, public SupportsWeakPtr {
   }
 
   IPCResult RecvSyncPing() { return IPC_OK(); }
-  void StereoSceneOfHost(float* nearest, float* farthest) const;
+  void StereoSceneOfHost(float* nearest, float* farthest, int32_t* state) const;
 
   IPCResult RecvDispatchCommands(mozilla::ipc::BigBuffer&&, uint64_t);
   IPCResult RecvTexImage(uint32_t level, uint32_t respecFormat,
@@ -74,8 +74,9 @@ class WebGLParent : public PWebGLParent, public SupportsWeakPtr {
   template <class ResolveT>
   IPCResult RecvGetStereoScene(const ResolveT& Resolve) {
     float nearest = 0, farthest = 0;
-    StereoSceneOfHost(&nearest, &farthest);
-    Resolve(std::tuple<float, float>(nearest, farthest));
+    int32_t state = 0;
+    StereoSceneOfHost(&nearest, &farthest, &state);
+    Resolve(std::tuple<float, float, int32_t>(nearest, farthest, state));
     return IPC_OK();
   }
   IPCResult RecvFinish();

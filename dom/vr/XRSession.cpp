@@ -48,12 +48,17 @@
 #include "nsISupportsPrimitives.h"
 #include "nsRefreshDriver.h"
 #include "ClientWebGLContext.h"
+#include "mozilla/Logging.h"
+#include "nsDisplayList.h"
+#include "mozilla/PresShell.h"
 
 /**
  * Maximum instances of XRFrame and XRViewerPose objects
  * created in the pool.
  */
 const uint32_t kMaxPoolSize = 16;
+
+static mozilla::LazyLogModule gWebXRFlatLog("WebXRFlat");
 
 namespace mozilla::dom {
 
@@ -514,6 +519,132 @@ double XRSession::FlatScenePlaneMm(const double aDefault) const {
   return mFlatScenePlaneMm;
 }
 
+// An immersive session on the flat display: the page draws the views the
+// browser gives it, so the browser adds the two cameras, and their
+// separation and screen plane are fitted each frame so that every pixel stays
+// inside the person's depth limits, with the screen plane free: the nearest
+// pixel stands at the popped limit and the farthest at the sunk limit (the
+// rule for a scene where the edition adds the cameras). This takes, once a
+// frame, what the fit starts from: the nearest and the farthest pixel of the
+// last frame the host read (WebGLContext::PresentFlatXR, every pixel of its
+// depth) and the person's limits for the window, from the compositor
+// (nsDisplayStereoDepth::LimitsFor, the one source; libstereo-policy's
+// default only where the compositor tells none). A page that draws with no
+// depth buffer cannot be fitted: its views stay flat, and the person is told
+// on the session.
+void XRSession::FitFlatViews() {
+  XRWebGLLayer* layer =
+      mActiveRenderState ? mActiveRenderState->GetBaseLayer() : nullptr;
+  if (!layer || !layer->mWebGL || !mFlatCanvas) {
+    return;
+  }
+  float nearest = 0, farthest = 0;
+  webgl::StereoSceneState state = webgl::StereoSceneState::None;
+  const bool read = layer->mWebGL->GetStereoScene(&nearest, &farthest, &state);
+  if (state == webgl::StereoSceneState::NoDepthBuffer ||
+      state == webgl::StereoSceneState::Unreadable) {
+    mFlatFit.mFitted = false;
+    if (!mFlatUnfittedTold) {
+      mFlatUnfittedTold = true;
+      MOZ_LOG(gWebXRFlatLog, LogLevel::Info,
+              ("fit: none, the page's frames have %s",
+               state == webgl::StereoSceneState::NoDepthBuffer
+                   ? "no depth buffer"
+                   : "a depth buffer that cannot be read"));
+      nsContentUtils::LogSimpleConsoleError(
+          state == webgl::StereoSceneState::NoDepthBuffer
+              ? u"Stereo: this immersive session is shown flat on the 3D "
+                u"screen: its frames are drawn without a depth buffer, so the "
+                u"browser cannot fit its two views to the person's depth "
+                u"limits."_ns
+              : u"Stereo: this immersive session is shown flat on the 3D "
+                u"screen: the depth buffer of its frames cannot be read, so "
+                u"the browser cannot fit its two views to the person's depth "
+                u"limits."_ns,
+          "media"_ns, false, true);
+      if (Document* doc = mFlatCanvas->OwnerDoc()) {
+        nsContentUtils::DispatchEventOnlyToChrome(
+            doc, doc, u"MozStereoXRUnfitted"_ns, CanBubble::eYes,
+            Cancelable::eNo);
+      }
+    }
+    return;
+  }
+  if (!read) {
+    // Nothing looked at yet, or nothing nearer than the far plane: the last
+    // fit stands (none at first: the views are flat).
+    return;
+  }
+  nsIFrame* frame = mFlatCanvas->GetPrimaryFrame();
+  if (!frame) {
+    if (PresShell* presShell = mFlatCanvas->OwnerDoc()->GetPresShell()) {
+      frame = presShell->GetRootFrame();
+    }
+  }
+  double sunk = 0, popped = 0;
+  if (!frame || !nsDisplayStereoDepth::LimitsFor(frame, &sunk, &popped) ||
+      !(sunk >= 0) || !(popped >= 0)) {
+    // The limits are not known yet: the views stay as they are.
+    return;
+  }
+  const double farthestInverse =
+      std::isfinite(farthest) ? 1.0 / (1000.0 * double(farthest)) : 0.0;
+  const bool changed = !mFlatFit.mFitted ||
+                       mFlatFit.mNearestMm != 1000.0 * double(nearest) ||
+                       mFlatFit.mFarthestInverse != farthestInverse ||
+                       mFlatFit.mSunkPx != sunk || mFlatFit.mPoppedPx != popped;
+  mFlatFit.mFitted = true;
+  mFlatFit.mNearestMm = 1000.0 * double(nearest);
+  mFlatFit.mFarthestInverse = farthestInverse;
+  mFlatFit.mSunkPx = sunk;
+  mFlatFit.mPoppedPx = popped;
+  MOZ_LOG(gWebXRFlatLog, changed ? LogLevel::Info : LogLevel::Verbose,
+          ("fit from: nearest pixel %.4f m, farthest pixel %.4f m, limits "
+           "sunk %.2f px popped %.2f px (of a view 1920 wide)",
+           double(nearest), double(farthest), sunk, popped));
+}
+
+// The separation of the eyes and the distance of the screen plane, in
+// millimetres, for this frame of an immersive session on the flat display.
+// The window sits at the plane C and keeps the screen's angle (its width is
+// aWidthMm * C / aViewerMm), so a point at distance z has the parallax
+// F e (1/C - 1/z) of the view's width, F = aViewerMm / aWidthMm, for eyes e
+// apart. The limits as shares of the view's width (pixels of a view 1920
+// wide) are s (sunk) and q (popped); with the plane free, the nearest pixel n
+// at -q and the farthest pixel f at s:
+//   e = (s + q) / (F (1/n - 1/f)),   1/C = 1/f + s / (F e)
+// (1/f = 0 for a pixel at the far plane, at infinity). A frame whose pixels
+// all lie at one distance has no depth to show: it stands at the screen, the
+// eyes together. False, with the eyes together, before the first fit.
+bool XRSession::FlatFit(const double aWidthMm, const double aViewerMm,
+                        double* const aSeparationMm,
+                        double* const aPlaneMm) const {
+  *aSeparationMm = 0.0;
+  *aPlaneMm = aViewerMm;
+  if (!mFlatFit.mFitted || !(aWidthMm > 0.0) || !(aViewerMm > 0.0) ||
+      !(mFlatFit.mNearestMm > 0.0)) {
+    return false;
+  }
+  const double focal = aViewerMm / aWidthMm;
+  const double sunk = mFlatFit.mSunkPx / 1920.0;
+  const double popped = mFlatFit.mPoppedPx / 1920.0;
+  const double span = 1.0 / mFlatFit.mNearestMm - mFlatFit.mFarthestInverse;
+  if (!(span > 0.0) || !(sunk + popped > 0.0)) {
+    *aPlaneMm = mFlatFit.mNearestMm;
+    return true;
+  }
+  const double separation = (sunk + popped) / (focal * span);
+  const double planeInverse =
+      mFlatFit.mFarthestInverse + sunk / (focal * separation);
+  if (!std::isfinite(separation) || !(planeInverse > 0.0)) {
+    *aPlaneMm = mFlatFit.mNearestMm;
+    return true;
+  }
+  *aSeparationMm = separation;
+  *aPlaneMm = 1.0 / planeInverse;
+  return true;
+}
+
 XRSession::WindowViews XRSession::GetWindowViews() const {
   // The window: its size in device pixels and in millimetres.
   RefPtr<widget::Screen> screen =
@@ -581,23 +712,34 @@ XRSession::WindowViews XRSession::GetWindowViews() const {
     // fraction of that window: an object at distance z has a parallax of
     // that fraction of the window times (1 - plane / z), so it sinks
     // towards the far limit and pops in front of the plane.
-    plane = FlatScenePlaneMm(1000.0);
-    const double windowWidth = width * plane / viewer;
-    // The limits are the screen's, in pixels of a view as wide as the output
-    // the window is on, so the separation is a share of the window that
-    // is the output's width over the width the window is shown at: the
-    // canvas of an inline session is shown at its own width, the canvas of an
-    // immersive session fills the output. A unit conversion, never the
-    // window's size alone.
-    const int32_t processOutput =
-        widget::StereoDepthProcessLimits::sOutputWidth;
-    const double outputWidth =
-        processOutput > 0 ? double(processOutput) : double(screenPixels.width);
-    const double shownWidth = IsImmersive() ? outputWidth : double(pixels.width);
-    separation = shownWidth > 0
-                     ? mFlatDepth.mSunkPx / 1920.0 * windowWidth *
-                           outputWidth / shownWidth
-                     : 0.0;
+    if (IsImmersive() && StaticPrefs::dom_vr_flat_scene_plane()) {
+      // An immersive session: this frame's fit (FlatFit), the separation and
+      // the plane both from the person's limits and the frame's depth.
+      FlatFit(width, viewer, &separation, &plane);
+      MOZ_LOG(gWebXRFlatLog, LogLevel::Verbose,
+              ("views: separation %.3f mm, screen plane %.1f mm (screen %.1f "
+               "mm wide seen from %.1f mm)",
+               separation, plane, width, viewer));
+    } else {
+      plane = FlatScenePlaneMm(1000.0);
+      const double windowWidth = width * plane / viewer;
+      // The limits are the screen's, in pixels of a view as wide as the
+      // output the window is on, so the separation is a share of the window
+      // that is the output's width over the width the window is shown at:
+      // the canvas of an inline session is shown at its own width. A unit
+      // conversion, never the window's size alone.
+      const int32_t processOutput =
+          widget::StereoDepthProcessLimits::sOutputWidth;
+      const double outputWidth = processOutput > 0
+                                     ? double(processOutput)
+                                     : double(screenPixels.width);
+      const double shownWidth =
+          IsImmersive() ? outputWidth : double(pixels.width);
+      separation = shownWidth > 0
+                       ? mFlatDepth.mSunkPx / 1920.0 * windowWidth *
+                             outputWidth / shownWidth
+                       : 0.0;
+    }
     // the window as the eyes at the plane see it
   } else {
     // The expert's own physical separation: the screen at the viewer's
@@ -718,8 +860,21 @@ void XRSession::StartFrame() {
     return;
   }
   if (baseLayer->mWebGL) {
-    baseLayer->mWebGL->SetXRDepthRange(mActiveRenderState->DepthNear(),
-                                       mActiveRenderState->DepthFar());
+    // The depth terms of the projection the views carry (XRFrame builds them
+    // with VRFieldOfView::ConstructProjectionMatrix, which puts the near and
+    // the far plane at clip depth 0 and 1): the host reads the depth the page
+    // drew with that projection, whatever the field of view.
+    const gfx::Matrix4x4 projection =
+        gfx::VRFieldOfView(45.0, 45.0, 45.0, 45.0)
+            .ConstructProjectionMatrix(float(mActiveRenderState->DepthNear()),
+                                       float(mActiveRenderState->DepthFar()),
+                                       true);
+    const float a = projection._33 * projection._34;
+    baseLayer->mWebGL->SetXRDepthTerms(a, projection._43 - a * projection._44);
+    if (mFlatCanvas && IsImmersive()) {
+      FitFlatViews();
+      baseLayer->mWebGL->AskStereoScene();
+    }
   }
 
   if (!IsImmersive() && mActiveRenderState->GetOutputCanvas() == nullptr) {

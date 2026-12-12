@@ -125,6 +125,11 @@ class XRSession final : public DOMEventTargetHelper, public nsARefreshObserver {
   void SetInlineStereo(bool aInlineStereo) { mInlineStereo = aInlineStereo; }
   WindowViews GetWindowViews() const;
   double FlatScenePlaneMm(double aDefault) const;
+  // An immersive session on the flat display: this frame's separation and
+  // screen plane, in millimetres, fitted to the person's depth limits from
+  // the depth of the frames the page drew (FitFlatViews).
+  bool FlatFit(double aWidthMm, double aViewerMm, double* aSeparationMm,
+               double* aPlaneMm) const;
   // With no controllers, the viewer turns with the mouse and moves with the
   // keys and the wheel; this is the viewer's pose in the session's space.
   gfx::QuaternionDouble FlatOrientation() const;
@@ -205,6 +210,22 @@ class XRSession final : public DOMEventTargetHelper, public nsARefreshObserver {
   mutable uint64_t mFlatDepthAsked = 0;
   mutable double mFlatScenePlaneMm = 0;
   mutable bool mFlatSizeNoticed = false;
+  // What the fit of an immersive session on the flat display starts from,
+  // taken once a frame (FitFlatViews) and read by GetWindowViews: the nearest
+  // and the farthest pixel of the last frame looked at, in millimetres along
+  // the view (the farthest as its inverse, 0 for a pixel at the far plane, at
+  // infinity), and the person's limits for the window. A frame that shows
+  // nothing nearer than the far plane keeps the one before.
+  struct FlatFitState {
+    bool mFitted = false;
+    double mNearestMm = 0;
+    double mFarthestInverse = 0;
+    double mSunkPx = 0;
+    double mPoppedPx = 0;
+  };
+  FlatFitState mFlatFit;
+  bool mFlatUnfittedTold = false;
+  void FitFlatViews();
   void AskFlatDepth(int32_t aKind, int32_t aWidthMm, int32_t aHeightMm,
                     uint32_t aStrength, uint64_t aKey) const;
   // Tells the page's document (the browser's own UI listens) that the flat

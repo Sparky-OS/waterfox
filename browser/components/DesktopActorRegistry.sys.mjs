@@ -876,6 +876,7 @@ let JSWINDOWACTORS = {
       events: {
         MozStereoXRStart: {},
         MozStereoXREnd: {},
+        MozStereoXRUnfitted: {},
         fullscreenchange: {},
       },
     },

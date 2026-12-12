@@ -575,42 +575,50 @@ void ClientWebGLContext::Present(WebGLFramebufferJS* const xrFb,
   Run<RPROC(Present)>(xrFb ? xrFb->mId : 0, type, webvr, asyncOptions);
 }
 
-// A standard WebGL projection (right-handed, depth range 0 to 1) built from
-// the session's depth range, in the terms of StereoCamera::depthA and
-// depthNumerator.
-void ClientWebGLContext::SetXRDepthRange(const double aNear, const double aFar) {
-  if (!(aNear > 0.0) || !(aFar > aNear)) {
+// The depth terms of the projection the session's views carry (XRSession
+// takes them from VRFieldOfView::ConstructProjectionMatrix, which maps the
+// near and the far plane to clip depth 0 and 1): the host decodes the depth
+// the page drew with exactly those.
+void ClientWebGLContext::SetXRDepthTerms(const float aA, const float aNumerator) {
+  if (!std::isfinite(aA) || !std::isfinite(aNumerator) || aNumerator >= 0.0f) {
     mXRDepthA = 0.0f;
     mXRDepthNumerator = 0.0f;
     return;
   }
-  mXRDepthA = float((aFar + aNear) / (aFar - aNear));
-  mXRDepthNumerator = float(-2.0 * aFar * aNear / (aFar - aNear));
+  mXRDepthA = aA;
+  mXRDepthNumerator = aNumerator;
 }
 
-// Asked of the host (asynchronously) every 15th time: the host looks at the
-// frames now and then, and the session asks once a frame. The answer is the
-// one before.
-bool ClientWebGLContext::GetStereoScene(float* const aNearest,
-                                        float* const aFarthest) {
-  if (IsContextLost() || !mNotLost) {
-    return false;
+// Asked of the host (asynchronously) once a frame by the session; the host
+// reads every frame it presents, and the answer arrives before a later frame.
+void ClientWebGLContext::AskStereoScene() {
+  if (IsContextLost() || !mNotLost || !NS_IsMainThread()) {
+    return;
   }
-  if (mSceneAsked++ % 15 == 0 && NS_IsMainThread()) {
-    RefPtr<webgl::NotLostData> notLost(mNotLost);
-    const auto& child = notLost->outOfProcess;
-    child->FlushPendingCmds();
-    child->SendGetStereoScene()->Then(
-        GetMainThreadSerialEventTarget(), __func__,
-        [self = RefPtr{this}](const std::tuple<float, float>& aAnswer) {
-          self->mSceneNearest = std::get<0>(aAnswer);
-          self->mSceneFarthest = std::get<1>(aAnswer);
-        },
-        [](mozilla::ipc::ResponseRejectReason) {});
-  }
+  RefPtr<webgl::NotLostData> notLost(mNotLost);
+  const auto& child = notLost->outOfProcess;
+  child->FlushPendingCmds();
+  child->SendGetStereoScene()->Then(
+      GetMainThreadSerialEventTarget(), __func__,
+      [self = RefPtr{this}](const std::tuple<float, float, int32_t>& aAnswer) {
+        self->mSceneNearest = std::get<0>(aAnswer);
+        self->mSceneFarthest = std::get<1>(aAnswer);
+        self->mSceneState =
+            static_cast<webgl::StereoSceneState>(std::get<2>(aAnswer));
+      },
+      [](mozilla::ipc::ResponseRejectReason) {});
+}
+
+bool ClientWebGLContext::GetStereoScene(
+    float* const aNearest, float* const aFarthest,
+    webgl::StereoSceneState* const aState) const {
   *aNearest = mSceneNearest;
   *aFarthest = mSceneFarthest;
-  return mSceneNearest > 0.0f && mSceneFarthest >= mSceneNearest;
+  if (aState) {
+    *aState = mSceneState;
+  }
+  return mSceneState == webgl::StereoSceneState::Read &&
+         mSceneNearest > 0.0f && mSceneFarthest >= mSceneNearest;
 }
 
 void ClientWebGLContext::SetFlatXR(const bool flatXR, const uvec2 size) {

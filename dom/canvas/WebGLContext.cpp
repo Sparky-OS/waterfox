@@ -8,6 +8,7 @@
 #include <array>
 #include <bitset>
 #include <cctype>
+#include <limits>
 
 #include "AccessCheck.h"
 #include "CompositableHost.h"
@@ -1779,9 +1780,49 @@ static bool SceneRangeOf(const std::vector<float>& aDepth, const float aA,
   return true;
 }
 
+// The nearest and the farthest pixel of a whole depth buffer, for an
+// immersive session on the flat display, whose views are fitted so that every
+// pixel stays inside the person's depth limits: every pixel counts, none is
+// left out as an outlier. A pixel at the far plane (the cleared background, or
+// a sky drawn there) is at infinity, so the farthest is infinite when there is
+// one; false when nothing is nearer than the far plane. Distance grows with
+// the depth value, so the two extreme values are decoded.
+static bool SceneExtentOf(const std::vector<float>& aDepth, const float aA,
+                          const float aNumerator, float* const aNearest,
+                          float* const aFarthest) {
+  float zNear = 1.0f, zFar = 0.0f;
+  bool thing = false, farPlane = false;
+  for (const float z : aDepth) {
+    if (z < 1.0f) {
+      thing = true;
+      zNear = std::min(zNear, z);
+      zFar = std::max(zFar, z);
+    } else {
+      farPlane = true;
+    }
+  }
+  if (!thing) {
+    return false;
+  }
+  webgl::StereoCamera camera;
+  camera.depthA = aA;
+  camera.depthNumerator = aNumerator;
+  const float nearest = webgl::StereoCameraDistance(camera, std::max(zNear, 0.0f));
+  const float farthest =
+      farPlane ? std::numeric_limits<float>::infinity()
+               : webgl::StereoCameraDistance(camera, zFar);
+  if (!(nearest > 0.0f) || !(farthest >= nearest)) {
+    return false;
+  }
+  *aNearest = nearest;
+  *aFarthest = farthest;
+  return true;
+}
+
 // The same for a framebuffer of the page's own (the scene is drawn into one
 // when the page post-processes it): its depth attachment is read at its size
-// and reduced to 64 by 36 samples. A multisampled one cannot be read, which
+// and reduced to 64 by 36 samples, or, with aEveryPixel, to its nearest and
+// farthest pixel (SceneExtentOf). A multisampled one cannot be read, which
 // the error says.
 bool WebGLContext::ReadSceneRangeFromFB(const GLuint aFB,
                                         const gfx::IntSize aSize,
@@ -1789,7 +1830,8 @@ bool WebGLContext::ReadSceneRangeFromFB(const GLuint aFB,
                                         const float aA,
                                         const float aNumerator,
                                         float* const aNearest,
-                                        float* const aFarthest) {
+                                        float* const aFarthest,
+                                        const bool aEveryPixel) {
   constexpr int kW = 64;
   constexpr int kH = 36;
   if (!aFB || aSize.width <= 0 || aSize.height <= 0) {
@@ -1860,6 +1902,9 @@ bool WebGLContext::ReadSceneRangeFromFB(const GLuint aFB,
     }
   }
   mStereoReadError = 0;
+  if (aEveryPixel) {
+    return SceneExtentOf(full, aA, aNumerator, aNearest, aFarthest);
+  }
   std::vector<float> depth;
   depth.reserve(kW * kH);
   for (int i = 0; i < kH; i++) {
@@ -1880,12 +1925,13 @@ bool WebGLContext::ReadSceneRangeFromFB(const GLuint aFB,
 bool WebGLContext::ReadSceneRange(const gl::MozFramebuffer& aSrc,
                                   const float aA, const float aNumerator,
                                   float* const aNearest,
-                                  float* const aFarthest) {
+                                  float* const aFarthest,
+                                  const bool aEveryPixel) {
   if (!aSrc.HasDepth()) {
     return false;
   }
   return ReadSceneRangeFromFB(aSrc.mFB, aSrc.mSize, false, aA, aNumerator,
-                              aNearest, aFarthest);
+                              aNearest, aFarthest, aEveryPixel);
 }
 
 // A plane that stays the camera's own because the depth buffer cannot be read
@@ -2302,34 +2348,49 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
 void WebGLContext::PresentFlatXR(const gl::MozFramebuffer& fb,
                                  const layers::TextureType consumerType,
                                  const webgl::SwapChainOptions& options) {
-  // The scene the session drew, for the flat display's zero-parallax plane
-  // (XRSession::GetWindowViews asks for it).
+  // The scene the session drew, for the flat display's views
+  // (XRSession::FitFlatViews fits them to it once a frame): every frame, every
+  // pixel of its depth, decoded with the depth terms of the session's own
+  // projection.
   if (StaticPrefs::webgl_stereo_camera_scene_plane() &&
       options.stereoDepthNumerator != 0.0f) {
-    const bool due = mStereoXRPresents < 4 || mStereoXRPresents % 16 == 0;
     mStereoXRPresents++;
     mSceneWatch = true;
     float nearest = 0, farthest = 0;
-    const bool read =
-        due && (mStereoSceneFB
-                    ? ReadSceneRangeFromFB(mStereoSceneFB, mStereoSceneSize,
-                                           mStereoSceneDepthStencil,
-                                           options.stereoDepthA,
-                                           options.stereoDepthNumerator,
-                                           &nearest, &farthest)
-                    : ReadSceneRange(fb, options.stereoDepthA,
-                                     options.stereoDepthNumerator, &nearest,
-                                     &farthest));
-    if (read) {
+    webgl::StereoSceneState state;
+    if (!mStereoSceneFB && !fb.HasDepth()) {
+      state = webgl::StereoSceneState::NoDepthBuffer;
+    } else if (mStereoSceneFB
+                   ? ReadSceneRangeFromFB(mStereoSceneFB, mStereoSceneSize,
+                                          mStereoSceneDepthStencil,
+                                          options.stereoDepthA,
+                                          options.stereoDepthNumerator,
+                                          &nearest, &farthest, true)
+                   : ReadSceneRange(fb, options.stereoDepthA,
+                                    options.stereoDepthNumerator, &nearest,
+                                    &farthest, true)) {
+      state = webgl::StereoSceneState::Read;
+    } else {
+      state = mStereoReadError ? webgl::StereoSceneState::Unreadable
+                               : webgl::StereoSceneState::FarPlaneOnly;
+    }
+    const bool changed =
+        state != mSceneState ||
+        (state == webgl::StereoSceneState::Read &&
+         (nearest != mSceneNearest || farthest != mSceneFarthest));
+    mSceneState = state;
+    if (state == webgl::StereoSceneState::Read) {
       mSceneNearest = nearest;
       mSceneFarthest = farthest;
-      MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
-              ("scene (flat session): nearest %.3f farthest %.3f", nearest,
-               farthest));
-    } else if (due) {
-      MOZ_LOG(gWebGLStereoLog, LogLevel::Debug,
-              ("scene (flat session): none in the depth buffer"));
     }
+    MOZ_LOG(gWebGLStereoLog,
+            changed || mStereoXRPresents <= 4 ? LogLevel::Info
+                                              : LogLevel::Verbose,
+            ("scene (flat session): frame %u, state %d, nearest pixel %.4f m, "
+             "farthest pixel %.4f m%s",
+             mStereoXRPresents, int(state), double(mSceneNearest),
+             double(mSceneFarthest),
+             mStereoSceneFB ? " (the page's framebuffer)" : ""));
   }
   InitSwapChain(*gl, mFlatXRSwapChain, consumerType, true);
   const auto colorSpace = ToColorSpace2ForOutput(mDrawingBufferColorSpace);

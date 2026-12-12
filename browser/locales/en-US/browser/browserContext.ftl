@@ -301,6 +301,7 @@ stereo-display-settings-failed = KDE's Display Configuration could not be opened
 stereo-xr-exit = Exit 3D
 stereo-xr-hint-flat = Esc leaves 3D. Drag with the mouse to look; W, A, S, D or the arrow keys and the wheel move you.
 stereo-xr-mode-tv = Flat TV or output
+stereo-xr-unfitted = This scene is shown flat: the page draws it without depth, so its two views cannot be fitted to your depth limits.
 
 ## The access keys for "Show Controls" and "Hide Controls" are the same
 ## because the two context-menu items are mutually exclusive.

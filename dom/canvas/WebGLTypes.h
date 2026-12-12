@@ -823,6 +823,23 @@ struct OpaqueFramebufferOptions final {
 
 // -
 
+// What the host found in the depth of an immersive session's last frame on the
+// flat display (WebGLContext::PresentFlatXR), sent with the nearest and the
+// farthest pixel (ClientWebGLContext::GetStereoScene).
+enum class StereoSceneState : int32_t {
+  // No frame looked at yet.
+  None = 0,
+  // The nearest and the farthest pixel of the last frame.
+  Read = 1,
+  // The last frame holds nothing nearer than the far plane.
+  FarPlaneOnly = 2,
+  // The page draws with no depth buffer (XRWebGLLayer depth: false and no
+  // framebuffer of its own with one): nothing to fit the views to.
+  NoDepthBuffer = 3,
+  // Reading the depth buffer failed (a GL error).
+  Unreadable = 4,
+};
+
 struct SwapChainOptions final {
   layers::RemoteTextureId remoteTextureId;
   layers::RemoteTextureOwnerId remoteTextureOwnerId;

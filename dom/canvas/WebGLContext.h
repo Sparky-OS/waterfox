@@ -520,16 +520,20 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
   bool ReadSceneRangeFromFB(GLuint aFB, gfx::IntSize aSize,
                             bool aDepthStencil, float aA,
                             float aNumerator, float* aNearest,
-                            float* aFarthest);
+                            float* aFarthest, bool aEveryPixel = false);
   bool ReadSceneRange(const gl::MozFramebuffer& aSrc, float aA,
-                      float aNumerator, float* aNearest, float* aFarthest);
+                      float aNumerator, float* aNearest, float* aFarthest,
+                      bool aEveryPixel = false);
  public:
-  // The nearest and the farthest thing of the last frame looked at, in
-  // distance along the view (0 until one was), for the immersive session on
-  // the flat display, which draws its own plane.
-  void GetStereoScene(float* aNearest, float* aFarthest) const {
+  // The nearest and the farthest pixel of the last frame looked at, in
+  // distance along the view (0 until one was; the farthest infinite for a
+  // pixel at the far plane), for the immersive session on the flat display,
+  // which fits its views to them, and what was found (webgl::StereoSceneState).
+  void GetStereoScene(float* aNearest, float* aFarthest,
+                      int32_t* aState) const {
     *aNearest = mSceneNearest;
     *aFarthest = mSceneFarthest;
+    *aState = int32_t(mSceneState);
   }
  private:
   void BlitStereoRightToCurDriverFB(const gfx::IntSize& aEyeSize);
@@ -1417,6 +1421,7 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
   void SaySceneUnreadable(const char* aReason);
   float mSceneNearest = 0.0f;
   float mSceneFarthest = 0.0f;
+  webgl::StereoSceneState mSceneState = webgl::StereoSceneState::None;
   // The page's own framebuffer the scene was last drawn into per eye (0: the
   // canvas's own) and its size.
   GLuint mStereoSceneFB = 0;

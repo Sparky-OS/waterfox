@@ -5,7 +5,10 @@
 // Sparky Stereo OS: what the person sees while an immersive WebXR session
 // shows the flat stereo display: a hint on entry (Esc leaves, how the mouse and
 // keyboard move the view), the mode the person chose, and a visible Exit
-// control, always on the screen, in the person's language.
+// control, always on the screen, in the person's language. When the session
+// cannot be fitted to the person's depth limits (its frames have no depth, so
+// both eyes get the same view; XRSession sends MozStereoXRUnfitted), the bar
+// says so for as long as the session lasts.
 //
 // The browser itself tells the document when such a session begins and ends
 // (XRSession, the chrome-only events MozStereoXRStart and MozStereoXREnd; a page
@@ -24,15 +27,26 @@ export class StereoXRChild extends JSWindowActorChild {
   #focused = null;
   #refocus = null;
   #timer = 0;
+  #bar = null;
+  #unfitted = false;
 
   handleEvent(event) {
-    if (event.type == "MozStereoXRStart") {
+    if (event.type == "MozStereoXRUnfitted") {
+      this.#unfitted = true;
+      try {
+        this.#tellUnfitted();
+      } catch (e) {
+        console.error("StereoXR: the flat session could not be said", e);
+      }
+    } else if (event.type == "MozStereoXRStart") {
+      this.#unfitted = false;
       try {
         this.#show();
       } catch (e) {
         console.error("StereoXR: the overlay could not be drawn", e);
       }
     } else if (event.type == "MozStereoXREnd") {
+      this.#unfitted = false;
       this.#hide();
       this.#refocus = this.#focused;
       this.#focused = null;
@@ -82,6 +96,21 @@ export class StereoXRChild extends JSWindowActorChild {
     this.#hide();
   }
 
+  // The sentence in the bar, beside the mode and the Exit control.
+  #tellUnfitted() {
+    const bar = this.#bar;
+    if (!bar || !this.#unfitted || bar.querySelector("#stereo-xr-unfitted")) {
+      return;
+    }
+    const doc = this.document;
+    const l10n = new Localization(["browser/browserContext.ftl"], true);
+    const [text] = l10n.formatValuesSync(["stereo-xr-unfitted"]);
+    const line = doc.createElement("span");
+    line.id = "stereo-xr-unfitted";
+    line.textContent = text;
+    bar.prepend(line);
+  }
+
   #show() {
     this.#hide();
     const doc = this.document;
@@ -112,6 +141,7 @@ export class StereoXRChild extends JSWindowActorChild {
       #stereo-xr-hint { bottom: 24px; left: 50%; transform: translateX(-50%);
                         max-width: 80vw; text-align: center; }
       #stereo-xr-hint[hidden] { display: none; }
+      #stereo-xr-unfitted { max-width: 46vw; }
       button { font: inherit; color: #fff; background: #b3261e; border: 0;
                border-radius: 6px; padding: 6px 14px; cursor: pointer; }
       button:hover { background: #d0382e; }
@@ -134,6 +164,7 @@ export class StereoXRChild extends JSWindowActorChild {
       }
     });
     bar.append(label, button);
+    this.#bar = bar;
     const hintBox = doc.createElement("div");
     hintBox.id = "stereo-xr-hint";
     hintBox.className = "stereo-xr";
@@ -144,6 +175,7 @@ export class StereoXRChild extends JSWindowActorChild {
     this.#popovers = [bar, hintBox];
     bar.showPopover();
     hintBox.showPopover();
+    this.#tellUnfitted();
     this.#timer = win.setTimeout(() => {
       this.#timer = 0;
       this.#popovers = this.#popovers.filter(e => e != hintBox);
@@ -172,6 +204,7 @@ export class StereoXRChild extends JSWindowActorChild {
       }
       this.#content = null;
     }
+    this.#bar = null;
     this.#popovers = [];
   }
 }

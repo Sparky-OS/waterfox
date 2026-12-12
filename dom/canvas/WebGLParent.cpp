@@ -266,9 +266,10 @@ IPCResult WebGLParent::RecvCreateOpaqueFramebuffer(
 }
 
 void WebGLParent::StereoSceneOfHost(float* const nearest,
-                                    float* const farthest) const {
+                                    float* const farthest,
+                                    int32_t* const state) const {
   if (mHost) {
-    mHost->GetStereoScene(nearest, farthest);
+    mHost->GetStereoScene(nearest, farthest, state);
   }
 }
 

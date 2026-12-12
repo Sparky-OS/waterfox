@@ -211,8 +211,9 @@ class HostWebGLContext final : public SupportsWeakPtr {
   void Resize(const uvec2& size) { return mContext->Resize(size); }
 
   uvec2 DrawingBufferSize() { return mContext->DrawingBufferSize(); }
-  void GetStereoScene(float* const nearest, float* const farthest) const {
-    mContext->GetStereoScene(nearest, farthest);
+  void GetStereoScene(float* const nearest, float* const farthest,
+                      int32_t* const state) const {
+    mContext->GetStereoScene(nearest, farthest, state);
   }
 
   void OnMemoryPressure() { return mContext->OnMemoryPressure(); }

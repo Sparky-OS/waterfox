@@ -787,7 +787,7 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   float mXRDepthNumerator = 0.0f;
   float mSceneNearest = 0.0f;
   float mSceneFarthest = 0.0f;
-  uint32_t mSceneAsked = 0;
+  webgl::StereoSceneState mSceneState = webgl::StereoSceneState::None;
   uvec2 mRequestedSize = {};
 
  public:
@@ -1130,12 +1130,19 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   uvec2 PresentedSize();
   bool IsPresentingFlatXR() const { return mFlatXR; }
   bool StereoCameraPresents() const;
-  // An immersive session on the flat display tells the context the depth range
-  // of its projection, so that the host can read the scene's distances.
-  void SetXRDepthRange(double aNear, double aFar);
-  // The nearest and the farthest thing of the session's last frames looked at,
-  // in metres; false while none was.
-  bool GetStereoScene(float* aNearest, float* aFarthest);
+  // An immersive session on the flat display tells the context the depth terms
+  // of the projection its views carry (in the terms of StereoCamera::depthA
+  // and depthNumerator), so that the host reads the scene's distances with
+  // the projection the page drew them with.
+  void SetXRDepthTerms(float aA, float aNumerator);
+  // Asks the host, once a frame, for the nearest and the farthest pixel of
+  // the session's last frame; the answer arrives before a later frame.
+  void AskStereoScene();
+  // The last answer: the nearest and the farthest pixel in metres (the
+  // farthest infinite for a pixel at the far plane) and what the host found;
+  // false unless that is a scene.
+  bool GetStereoScene(float* aNearest, float* aFarthest,
+                      webgl::StereoSceneState* aState = nullptr) const;
   void OnStereoCameraStarted();
   void BeginStereoCameraOnHost();
   void TellNoStereoLimits();
