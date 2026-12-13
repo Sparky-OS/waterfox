@@ -1550,6 +1550,13 @@ bool HTMLCanvasElement::IsPresentingFlatXR() {
   return webgl && webgl->IsPresentingFlatXR();
 }
 
+void HTMLCanvasElement::GetMozStereoView(nsAString& aState) {
+  aState.Truncate();
+  if (ClientWebGLContext* webgl = GetWebGLContext()) {
+    webgl->GetStereoView(aState);
+  }
+}
+
 ClientWebGLContext* HTMLCanvasElement::GetWebGLContext() {
   if (GetCurrentContextType() != CanvasContextType::WebGL1 &&
       GetCurrentContextType() != CanvasContextType::WebGL2) {

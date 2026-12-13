@@ -286,6 +286,17 @@ main-context-menu-canvas-stereo-off =
 main-context-menu-canvas-stereo-on =
     .label = On
 
+# Shown, greyed, in the 3D Canvas menu when the canvas's 3D scene stays flat
+# although 3D Canvas is on, with the reason (Sparky Stereo OS).
+main-context-menu-canvas-stereo-flat-camera =
+    .label = Flat: the browser does not recognise this page's camera
+
+main-context-menu-canvas-stereo-flat-depth =
+    .label = Flat: this page draws no depth to fit the two views to
+
+main-context-menu-canvas-stereo-flat-limits =
+    .label = Flat: the desktop does not tell your depth limits
+
 main-context-menu-stereo-display-settings =
     .label = Display Configuration
 

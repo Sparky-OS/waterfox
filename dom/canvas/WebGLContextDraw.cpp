@@ -682,54 +682,128 @@ static bool HasInstancedDrawing(const WebGLContext& webgl) {
 // The camera hack (WebGLStereoCamera.h): a draw into the default framebuffer
 // is drawn once per eye. A draw into one of the page's own framebuffers is
 // drawn once per eye when that framebuffer holds the scene for
-// post-processing (StereoTargetPerEye), once otherwise (shadow maps). The
-// right eye's draw samples the right eye's copies of the textures it reads.
+// post-processing (StereoTargetPerEye), once otherwise (shadow maps, picking):
+// those keep the page's own matrix. The right eye's draw samples the right
+// eye's copies of the textures it reads. What each draw of a recognised
+// camera did is kept for the frame's present, which reads the depth of the
+// target the cameras drew into (row 1207, decision 2); a read on its way back
+// is looked at once, at the frame's first draw.
 void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
-  // The left eye's shift and the right eye's: the page's camera between the
-  // eyes (-s, s) or the page's camera as the left eye (0, 2s), the same
-  // parallax between them either way.
-  const bool pageIsLeft = StaticPrefs::webgl_stereo_camera_left_eye_is_page_camera();
-  const float left = pageIsLeft ? 0.0f : -mStereoSeparation;
-  const float right = pageIsLeft ? 2.0f * mStereoSeparation : mStereoSeparation;
+  if (!mStereoFrame.polled) {
+    mStereoFrame.polled = true;
+    TakeStereoDepthReads(false);
+  }
+  // A draw with the depth test off leaves nothing in the depth buffer (OpenGL
+  // ES 3.0 section 4.1.5: "When disabled, the depth comparison and subsequent
+  // possible updates to the depth buffer value are bypassed"): drawn into the
+  // canvas, or into the page's framebuffer read last, it is what the depth
+  // buffer that is read cannot show (StereoEyeMatrix): an orthographic
+  // camera's a 2D item, a perspective camera's a background when it comes
+  // before the frame's first draw with depth there (a pass after the scene,
+  // such as a composite, is not one and takes the fit like any draw). Into
+  // another framebuffer drawn per eye (a mask for an effect) it takes the fit
+  // like any draw, so that it stays on what it masks.
+  const bool noDepth = !mDepthTestEnabled;
+  const auto flatMode = [&](const bool aTarget, const bool aSceneDrawn) {
+    return !noDepth || !aTarget ? StereoFlat::None
+           : aSceneDrawn        ? StereoFlat::AfterScene
+                                : StereoFlat::BeforeScene;
+  };
+  const auto note = [&](const uint8_t aKinds, const StereoFlat aFlat) {
+    // Only a perspective camera's background makes the fit's far end the far
+    // plane.
+    if (aFlat == StereoFlat::BeforeScene) {
+      mStereoFrame.perspectiveNoDepth += aKinds & 1;
+    }
+    mStereoFrame.orthographicNoDepth += (aKinds >> 1) & 1;
+  };
   if (StereoCameraDraws()) {
-    UploadStereoCameras(left);
+    // Drawn over the scene after the page cleared the canvas's depth: the
+    // page's own view in both eyes (ReadStereoSceneAtClear).
+    const bool over = mStereoFrame.overScene;
+    const StereoEye left = over ? StereoEye::Page : StereoEye::Left;
+    const StereoEye right = over ? StereoEye::Page : StereoEye::Right;
+    const StereoFlat flat =
+        flatMode(true, mStereoFrame.canvasDepthThisPicture > 0);
+    const uint8_t kinds = UploadStereoCameras(left, flat);
+    if (noDepth && !over) {
+      note(kinds, flat);
+    }
+    if (kinds && over) {
+      mStereoFrame.overSceneDraws++;
+      NoteStereoCameraTarget("the canvas over the scene, the same in both eyes",
+                             mDefaultFB->mFB, mDefaultFB->mSize.width,
+                             mDefaultFB->mSize.height);
+    } else if (kinds) {
+      if (noDepth) {
+        mStereoFrame.canvasFlatDraws++;
+      } else {
+        mStereoFrame.canvasDepthDraws++;
+        mStereoFrame.canvasDepthSinceClear++;
+        mStereoFrame.canvasDepthThisPicture++;
+      }
+      NoteStereoCameraTarget("the canvas, per eye", mDefaultFB->mFB,
+                             mDefaultFB->mSize.width,
+                             mDefaultFB->mSize.height);
+    }
     aDraw();
     gl->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER, mStereoRightFB->mFB);
-    UploadStereoCameras(right);
+    UploadStereoCameras(right, flat);
     const bool swapped = BindStereoTwins(true);
     aDraw();
     if (swapped) {
       BindStereoTwins(false);
     }
     gl->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER, mDefaultFB->mFB);
-    UploadStereoCameras(0.0f);
+    UploadStereoCameras(StereoEye::Page);
     mStereoEyeDraws++;
     return;
   }
   if (mBoundDrawFramebuffer && StereoTargetPerEye(*mBoundDrawFramebuffer)) {
     auto& fb = *mBoundDrawFramebuffer;
-    if (const auto* info = fb.GetCompletenessInfo()) {
-      if (info->width && info->height &&
-          (fb.DepthAttachment().HasAttachment() ||
-           fb.DepthStencilAttachment().HasAttachment())) {
-        mStereoSceneFB = fb.mGLName;
-        mStereoSceneDepthStencil =
-            !fb.DepthAttachment().HasAttachment();
-        mStereoSceneSize = gfx::IntSize(info->width, info->height);
-      }
-    }
     SyncStereoTwin(fb);
-    UploadStereoCameras(left);
+    const bool target = mStereoReadTarget && fb.mGLName == mStereoReadTarget;
+    const bool sceneDrawn = std::any_of(
+        mStereoFrame.targets.begin(), mStereoFrame.targets.end(),
+        [&](const StereoFrameTarget& aTarget) {
+          return aTarget.fb == fb.mGLName && aTarget.draws > 0;
+        });
+    const StereoFlat flat = flatMode(target, sceneDrawn);
+    const uint8_t kinds = UploadStereoCameras(StereoEye::Left, flat);
+    if (flat != StereoFlat::None) {
+      note(kinds, flat);
+    }
+    const auto* info = fb.GetCompletenessInfo();
+    if (kinds) {
+      NoteStereoCameraTarget("a page framebuffer drawn per eye", fb.mGLName,
+                             info ? int(info->width) : 0,
+                             info ? int(info->height) : 0);
+    }
+    if (kinds && !noDepth && info && info->width && info->height &&
+        (fb.DepthAttachment().HasAttachment() ||
+         fb.DepthStencilAttachment().HasAttachment())) {
+      auto& targets = mStereoFrame.targets;
+      auto it = std::find_if(targets.begin(), targets.end(),
+                             [&](const StereoFrameTarget& aTarget) {
+                               return aTarget.fb == fb.mGLName;
+                             });
+      if (it == targets.end()) {
+        targets.push_back(StereoFrameTarget{
+            fb.mGLName, gfx::IntSize(info->width, info->height), 0});
+        it = targets.end() - 1;
+      }
+      it->draws++;
+    }
     aDraw();
     ApplyStereoTwinDrawBuffers(fb);
-    UploadStereoCameras(right);
+    UploadStereoCameras(StereoEye::Right, flat);
     const bool swapped = BindStereoTwins(true);
     aDraw();
     if (swapped) {
       BindStereoTwins(false);
     }
     gl->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER, fb.mGLName);
-    UploadStereoCameras(0.0f);
+    UploadStereoCameras(StereoEye::Page);
     MarkStereoTwinsValid(fb);
     mStereoTargetDraws++;
     return;
@@ -737,19 +811,27 @@ void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
   aDraw();
   if (mBoundDrawFramebuffer) {
     mStereoOffscreenDraws++;
+    if (mStereoCamera && HasStereoCamera()) {
+      mStereoFrame.otherDraws++;
+      const auto* info = mBoundDrawFramebuffer->GetCompletenessInfo();
+      NoteStereoCameraTarget("another framebuffer, one view with the page's "
+                             "own matrix",
+                             mBoundDrawFramebuffer->mGLName,
+                             info ? int(info->width) : 0,
+                             info ? int(info->height) : 0);
+    }
     // An immersive session on the flat display draws its scene into a
     // framebuffer of the page's own when it post-processes: the one with a
-    // depth buffer drawn last is the scene (the session's plane is looked for
-    // in it).
+    // depth buffer drawn last in the frame is the scene (the session's plane
+    // is looked for in it).
     if (mSceneWatch) {
       const auto& fb = *mBoundDrawFramebuffer;
       if (const auto* info = fb.GetCompletenessInfo()) {
         if (info->width && info->height &&
             (fb.DepthAttachment().HasAttachment() ||
              fb.DepthStencilAttachment().HasAttachment())) {
-          mStereoSceneFB = fb.mGLName;
-          mStereoSceneSize = gfx::IntSize(info->width, info->height);
-          mStereoSceneDepthStencil = !fb.DepthAttachment().HasAttachment();
+          mFlatSceneFB = fb.mGLName;
+          mFlatSceneSize = gfx::IntSize(info->width, info->height);
         }
       }
     }

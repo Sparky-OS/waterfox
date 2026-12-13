@@ -161,6 +161,7 @@ void WebGLBuffer::BufferData(const GLenum target, const uint64_t size,
     mStereoShadow.assign(size, 0);
     if (uploadData) {
       memcpy(mStereoShadow.data(), uploadData, size);
+      mContext->NoteStereoMatrices(uploadData, size);
     }
   }
 
@@ -193,6 +194,7 @@ void WebGLBuffer::BufferSubData(GLenum target, uint64_t rawDstByteOffset,
   if (!mStereoShadow.empty() &&
       rawDstByteOffset + rawDataLen <= mStereoShadow.size()) {
     memcpy(mStereoShadow.data() + rawDstByteOffset, data, rawDataLen);
+    mContext->NoteStereoMatrices(data, rawDataLen);
   }
 
   const void* uploadData = data;

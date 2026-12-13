@@ -43,6 +43,11 @@ partial interface HTMLCanvasElement {
 
   [Throws, NeedsSubjectPrincipal]
   CanvasCaptureMediaStream captureStream(optional double frameRate);
+
+  // Sparky Stereo OS: what the canvas shows of its 3D scene, for the browser's
+  // 3D Canvas menu ("pair", "no-camera", "no-depth", "no-limits", "off" or "").
+  [ChromeOnly]
+  readonly attribute DOMString mozStereoView;
 };
 
 // For OffscreenCanvas

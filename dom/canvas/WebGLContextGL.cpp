@@ -323,6 +323,9 @@ void WebGLContext::DepthRange(GLfloat zNear, GLfloat zFar) {
         "the near value is greater than the far value!");
 
   gl->fDepthRange(zNear, zFar);
+  // The camera route's fit is in depth buffer values (StereoEyeMatrix).
+  mDepthRangeNear = std::clamp(zNear, 0.0f, 1.0f);
+  mDepthRangeFar = std::clamp(zFar, 0.0f, 1.0f);
 }
 
 // -
@@ -1395,6 +1398,11 @@ void WebGLContext::UniformData(
   const auto ptr = static_cast<const void*>(data.data());
   (*pfn)(*gl, static_cast<GLint>(loc), elemCount, transpose, ptr);
 
+  // The camera route: the frame's matrices, so the frame of a camera move is
+  // known at its present (ReadStereoSceneAtPresent).
+  if (activeInfo.elemType == LOCAL_GL_FLOAT_MAT4) {
+    NoteStereoMatrices(data.data(), data.size() * sizeof(data[0]));
+  }
   // The camera hack: remember the camera the page hands the GPU.
   if (activeInfo.elemType == LOCAL_GL_FLOAT_MAT4 && !validationInfo.isArray &&
       elemCount == 1 && gfx::gfxVars::StereoContentDeclaration()) {

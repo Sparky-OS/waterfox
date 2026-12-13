@@ -560,6 +560,9 @@ class WebGLUniformLocationJS final : public nsWrapperCache,
   const WeakPtr<webgl::LinkResult> mParent;
   const uint32_t mLocation;
   const std::array<uint16_t, 3> mValidUploadElemTypes;
+  // The uniform's name: an orthographic camera is told from a model matrix of
+  // the same shape by it (webgl::StereoProjectionName).
+  std::string mName;
 
  public:
   NS_INLINE_DECL_CYCLE_COLLECTING_NATIVE_REFCOUNTING(WebGLUniformLocationJS)
@@ -783,6 +786,12 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   bool mStereoCameraBegun = false;
   // The person has been told that the scene stays flat for want of limits.
   bool mNoStereoLimitsTold = false;
+  // The page has handed WebGL a matrix shaped as a camera's projection,
+  // whether or not the camera route took it for a camera; presents
+  // with the camera route, for asking the host what it read of the scene.
+  mutable bool mStereoMat4Seen = false;
+  mutable uint32_t mStereoShapedLogged = 0;
+  uint32_t mStereoCameraPresentCount = 0;
   float mXRDepthA = 0.0f;
   float mXRDepthNumerator = 0.0f;
   float mSceneNearest = 0.0f;
@@ -1143,6 +1152,12 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   // false unless that is a scene.
   bool GetStereoScene(float* aNearest, float* aFarthest,
                       webgl::StereoSceneState* aState = nullptr) const;
+  // What the canvas shows of its 3D scene, for the 3D Canvas menu
+  // (HTMLCanvasElement.mozStereoView): "pair" (two views), "no-camera" (a
+  // camera the browser does not recognise), "no-depth" (no depth to fit the
+  // views to), "no-limits" (the desktop tells no depth limits), "off" (the
+  // site's 3D Canvas is off), "" (no 3D scene).
+  void GetStereoView(nsAString& aState) const;
   void OnStereoCameraStarted();
   void BeginStereoCameraOnHost();
   void TellNoStereoLimits();

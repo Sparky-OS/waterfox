@@ -267,6 +267,7 @@ export class nsContextMenu {
 
     this.onAudio = context.onAudio;
     this.onCanvas = context.onCanvas;
+    this.canvasStereoView = context.canvasStereoView || "";
     this.onCompletedImage = context.onCompletedImage;
     this.onDRMMedia = context.onDRMMedia;
     this.onPiPVideo = context.onPiPVideo;
@@ -1136,6 +1137,22 @@ export class nsContextMenu {
       const on = this.canvasStereoOn();
       this.setItemAttr("context-canvas-stereo-on", "checked", on);
       this.setItemAttr("context-canvas-stereo-off", "checked", !on);
+      // Why the canvas's scene stays flat with 3D Canvas on (no silent
+      // fallback): a camera the browser does not recognise, no depth to fit
+      // the two views to, no depth limits from the desktop.
+      const why = {
+        "no-camera": "main-context-menu-canvas-stereo-flat-camera",
+        "no-depth": "main-context-menu-canvas-stereo-flat-depth",
+        "no-limits": "main-context-menu-canvas-stereo-flat-limits",
+      }[this.canvasStereoView];
+      const said = on && !x3dViewer && !!why;
+      this.showItem("context-canvas-stereo-view", said);
+      if (said) {
+        this.window.document.l10n.setAttributes(
+          this.window.document.getElementById("context-canvas-stereo-view"),
+          why
+        );
+      }
     }
     this.showItem(
       "context-media-showcontrols",

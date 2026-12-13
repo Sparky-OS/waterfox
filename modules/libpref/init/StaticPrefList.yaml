@@ -20081,11 +20081,12 @@
   value: true
   mirror: always
 
-# The zero-parallax plane from the scene: the distance that puts the nearest
-# and the farthest thing the page drew at equal and opposite parallax, read
-# from the depth buffer of the canvas's frames and kept inside the person's
-# depth limits. False: webgl.stereo-camera.convergence times the camera's near
-# distance.
+# The scene fit: the separation and the zero-parallax plane that put the
+# nearest thing the page drew at the person's popped limit and the farthest at
+# the sunk limit, read from every pixel of the depth of the canvas's frames
+# whenever the page's camera changes. False: the sunk limit at infinity and
+# webgl.stereo-camera.convergence times the camera's near distance (a
+# perspective camera only).
 - name: webgl.stereo-camera.scene-plane
   type: RelaxedAtomicBool
   value: true

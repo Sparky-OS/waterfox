@@ -161,6 +161,7 @@ class HTMLCanvasElement final : public nsGenericHTMLElement,
     SetHTMLBoolAttr(nsGkAtoms::moz_opaque, aValue, aRv);
   }
   PrintCallback* GetMozPrintCallback() const;
+  void GetMozStereoView(nsAString& aState);
   void SetMozPrintCallback(PrintCallback* aCallback);
 
   already_AddRefed<CanvasCaptureMediaStream> CaptureStream(

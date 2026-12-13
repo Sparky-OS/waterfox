@@ -42,6 +42,13 @@ void WebGLContext::Clear(GLbitfield mask) {
     }
   }
 
+  // The camera route: the canvas's depth as the page's cameras left it, read
+  // before the page clears it (row 1207).
+  if ((mask & (LOCAL_GL_COLOR_BUFFER_BIT | LOCAL_GL_DEPTH_BUFFER_BIT)) &&
+      !mBoundDrawFramebuffer) {
+    ReadStereoSceneAtClear(mask);
+  }
+
   if (!BindCurFBForDraw()) return;
 
   auto driverMask = mask;

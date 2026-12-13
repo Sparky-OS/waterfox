@@ -942,6 +942,7 @@ export class ContextMenuChild extends JSWindowActorChild {
 
     context.onAudio = false;
     context.onCanvas = false;
+    context.canvasStereoView = "";
     context.onCompletedImage = false;
     context.onDRMMedia = false;
     context.onPiPVideo = false;
@@ -1116,6 +1117,9 @@ export class ContextMenuChild extends JSWindowActorChild {
       this.contentWindow.HTMLCanvasElement.isInstance(context.target)
     ) {
       context.onCanvas = true;
+      // What the canvas shows of its 3D scene (Sparky Stereo OS): the 3D
+      // Canvas menu says when it stays flat, and why.
+      context.canvasStereoView = context.target.mozStereoView || "";
     } else if (
       (videoElement = this.contentWindow.HTMLVideoElement.isInstance(
         context.target

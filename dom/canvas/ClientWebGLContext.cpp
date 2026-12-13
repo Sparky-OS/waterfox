@@ -567,6 +567,13 @@ void ClientWebGLContext::Present(WebGLFramebufferJS* const xrFb,
   } else if (!xrFb && StereoCameraPresents()) {
     // The camera hack: both eyes, full side by side, left eye first.
     asyncOptions.stereoCamera = true;
+    // What the host read of the scene (the 3D Canvas menu says when it found
+    // no depth to fit the views to): asked at the first presents, then at one
+    // in 30.
+    if (mStereoCameraPresentCount < 4 || mStereoCameraPresentCount % 30 == 0) {
+      AskStereoScene();
+    }
+    mStereoCameraPresentCount++;
     // The person's limits for this window: the separation of the eyes, and
     // how far the scene's plane lets the nearest thing come. Read at every
     // present, so a change in the person's limits is followed.
@@ -648,6 +655,8 @@ uvec2 ClientWebGLContext::PresentedSize() {
   }
   return size;
 }
+
+static LazyLogModule gWebGLStereoUniformLog("WebGLStereo");
 
 // The camera hack: a uniform buffer that holds a camera (WebGL 2 engines
 // keep the scene's matrices there) starts it too. Any 16-byte aligned mat4
@@ -800,6 +809,34 @@ void ClientWebGLContext::BeginStereoCameraOnHost() {
           ("camera begins on the host, limits %s (sunk %.1f, popped %.1f)",
            known ? "known" : "not known yet", sunk / 10.0, popped / 10.0));
   Run<RPROC(SetStereoCamera)>(sunk, popped, viewRatio);
+}
+
+void ClientWebGLContext::GetStereoView(nsAString& aState) const {
+  aState.Truncate();
+  if (mNoStereoLimitsTold) {
+    aState.AssignLiteral("no-limits");
+    return;
+  }
+  if (!mStereoCamera) {
+    if (mStereoMat4Seen && gfx::gfxVars::StereoContentDeclaration()) {
+      aState.AssignLiteral("no-camera");
+    }
+    return;
+  }
+  if (!mStereoCameraAllowed) {
+    aState.AssignLiteral("off");
+    return;
+  }
+  switch (mSceneState) {
+    case webgl::StereoSceneState::NoDepthBuffer:
+    case webgl::StereoSceneState::Unreadable:
+    case webgl::StereoSceneState::FarPlaneOnly:
+      aState.AssignLiteral("no-depth");
+      return;
+    default:
+      aState.AssignLiteral("pair");
+      return;
+  }
 }
 
 // Only where the two views are declared on a surface of their own: anywhere
@@ -5342,8 +5379,23 @@ void ClientWebGLContext::UniformData(const GLenum funcElemType,
     for (int i = 0; i < 16; i++) {
       m[i] = transpose ? f[(i % 4) * 4 + i / 4] : f[i];
     }
-    if (webgl::ClassifyStereoCamera(
-            m.data(), {}, StaticPrefs::webgl_stereo_camera_convergence())) {
+    const bool shaped = webgl::StereoProjectionShaped(m.data());
+    if (shaped) {
+      mStereoMat4Seen = true;
+    }
+    const bool taken = !!webgl::ClassifyStereoCamera(
+        m.data(), loc ? std::string_view(loc->mName) : std::string_view(),
+        StaticPrefs::webgl_stereo_camera_convergence());
+    if (shaped && mStereoShapedLogged < 8) {
+      mStereoShapedLogged++;
+      MOZ_LOG(gWebGLStereoUniformLog, LogLevel::Debug,
+              ("projection-shaped matrix %s: uniform '%s', m0 %g m5 %g m10 %g "
+               "m11 %g m14 %g m15 %g",
+               taken ? "taken" : "not taken",
+               loc ? loc->mName.c_str() : "?", m[0], m[5], m[10], m[11], m[14],
+               m[15]));
+    }
+    if (taken) {
       mStereoCamera = true;
       const_cast<ClientWebGLContext*>(this)->OnStereoCameraStarted();
     }
@@ -6860,8 +6912,10 @@ already_AddRefed<WebGLUniformLocationJS> ClientWebGLContext::GetUniformLocation(
     return nullptr;
   }
 
-  return AsAddRefed(new WebGLUniformLocationJS(*this, prog.mResult.get(),
-                                               loc->location, loc->elemType));
+  auto* const ret = new WebGLUniformLocationJS(*this, prog.mResult.get(),
+                                              loc->location, loc->elemType);
+  ret->mName = nameU8;
+  return AsAddRefed(ret);
 }
 
 std::array<uint16_t, 3> ValidUploadElemTypes(const GLenum elemType) {

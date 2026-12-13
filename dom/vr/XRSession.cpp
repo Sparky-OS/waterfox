@@ -39,6 +39,7 @@
 #include "mozilla/dom/KeyboardEvent.h"
 #include "mozilla/dom/MouseEvent.h"
 #include "mozilla/widget/StereoDepthState.h"
+#include "WebGLStereoCamera.h"
 #include "mozilla/dom/WheelEvent.h"
 #include "mozilla/widget/Screen.h"
 #include "mozilla/widget/ScreenManager.h"
@@ -640,14 +641,17 @@ bool XRSession::FlatFit(const double aWidthMm, const double aViewerMm,
   const double focal = aViewerMm / aWidthMm;
   const double sunk = mFlatFit.mSunkPx / 1920.0;
   const double popped = mFlatFit.mPoppedPx / 1920.0;
-  const double span = 1.0 / mFlatFit.mNearestMm - mFlatFit.mFarthestInverse;
-  if (!(span > 0.0) || !(sunk + popped > 0.0)) {
+  // The one fit of the flat display and the WebGL camera route
+  // (webgl::FitStereoToLimits), in inverse millimetres.
+  const auto fit = webgl::FitStereoToLimits(
+      1.0 / mFlatFit.mNearestMm, mFlatFit.mFarthestInverse, sunk, popped,
+      focal);
+  if (!(fit.eyes > 0.0)) {
     *aPlaneMm = mFlatFit.mNearestMm;
     return true;
   }
-  const double separation = (sunk + popped) / (focal * span);
-  const double planeInverse =
-      mFlatFit.mFarthestInverse + sunk / (focal * separation);
+  const double separation = fit.eyes;
+  const double planeInverse = fit.plane;
   if (!std::isfinite(separation) || !(planeInverse > 0.0)) {
     *aPlaneMm = mFlatFit.mNearestMm;
     return true;
