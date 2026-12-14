@@ -797,6 +797,9 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   float mSceneNearest = 0.0f;
   float mSceneFarthest = 0.0f;
   webgl::StereoSceneState mSceneState = webgl::StereoSceneState::None;
+  // The host asked for the frame on screen to be presented again flat
+  // (webgl::StereoRedraw::Flat): at the next present.
+  bool mStereoFlatAgain = false;
   uvec2 mRequestedSize = {};
 
  public:
@@ -852,6 +855,10 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
  public:
   void EmulateLoseContext() const;
   void OnContextLoss(webgl::ContextLossReason) const;
+  // The camera hack's frame on screen was drawn with a fit its own depth does
+  // not match (row 1207, continuation 3).
+  void OnStereoRedraw(webgl::StereoRedraw aKind);
+  static bool StereoPersonInteracting();
   void RestoreContext(webgl::LossStatus requiredStatus) const;
 
  private:
@@ -1162,7 +1169,8 @@ class ClientWebGLContext final : public nsICanvasRenderingContextInternal,
   void BeginStereoCameraOnHost();
   void TellNoStereoLimits();
   bool ReadStereoLimits(uint16_t* aSunk, uint16_t* aPopped,
-                        uint32_t* aViewRatio) const;
+                        uint32_t* aViewRatio,
+                        uint16_t* aOutputWidth = nullptr) const;
   // Reads the site's choice; true when it differs from the one in effect.
   bool UpdateStereoCameraSite();
   void LookForStereoCamera(GLenum target, const Span<const uint8_t>& aData);

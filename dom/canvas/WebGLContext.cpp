@@ -40,6 +40,7 @@
 #include "mozilla/Logging.h"
 #include "mozilla/HashFunctions.h"
 #include "mozilla/TimeStamp.h"
+#include "nsThreadUtils.h"
 #include "mozilla/dom/BindingUtils.h"
 #include "mozilla/dom/ContentChild.h"
 #include "mozilla/dom/Document.h"
@@ -687,6 +688,13 @@ std::array<float, 16> WebGLContext::StereoEyeMatrix(
   if (noDepth && aCamera.orthographic) {
     return aCamera.mono;
   }
+  // A camera of another kind than the fit was made for (Perspective view
+  // switched on or off): the fit says nothing about its depth values, so its
+  // frame is drawn with the views together, and its own answer brings the
+  // fitted picture (row 1207, continuation 3, part 4).
+  if (!(mStereoFitKinds & (aCamera.orthographic ? 2 : 1))) {
+    return aCamera.mono;
+  }
   const double range = double(mDepthRangeFar) - double(mDepthRangeNear);
   const double p = mStereoFitA * range;
   const double q = mStereoFitA * (double(mDepthRangeFar) + mDepthRangeNear) +
@@ -708,8 +716,20 @@ uint8_t WebGLContext::UploadStereoCameras(const StereoEye aEye,
   }
   const auto& link = *mActiveProgramLinkInfo;
   uint8_t kinds = 0;
+  const auto noteCamera = [&](const webgl::StereoCamera& aCamera) {
+    if (aEye == StereoEye::Left && !aCamera.orthographic) {
+      mStereoUploadedPerspective.set = true;
+      mStereoUploadedPerspective.convergence = aCamera.convergence;
+      mStereoUploadedPerspective.depthA = aCamera.depthA;
+      mStereoUploadedPerspective.depthNumerator = aCamera.depthNumerator;
+    }
+  };
+  if (aEye == StereoEye::Left) {
+    mStereoUploadedPerspective.set = false;
+  }
   for (const auto& [loc, camera] : link.stereoCameras) {
     kinds |= camera.orthographic ? 2 : 1;
+    noteCamera(camera);
     const auto m = StereoEyeMatrix(camera, aEye, aFlat);
     gl->fUniformMatrix4fv(static_cast<GLint>(loc), 1, false, m.data());
   }
@@ -721,6 +741,7 @@ uint8_t WebGLContext::UploadStereoCameras(const StereoEye aEye,
                 const uint64_t length, const uint64_t stride,
                 const bool rowMajor, const webgl::StereoCamera& camera) {
         kinds |= camera.orthographic ? 2 : 1;
+        noteCamera(camera);
         const auto& shadow = buffer.mStereoShadow;
         std::vector<uint8_t> bytes(shadow.begin() + offset,
                                    shadow.begin() + offset + length);
@@ -2347,7 +2368,7 @@ bool WebGLContext::IssueStereoDepthReadSteps(const GLuint aFB,
 // back, all of that frame's reads joined (nearest of all, farthest of all);
 // the immersive session takes its newest read. Older answers go without
 // being looked at.
-void WebGLContext::TakeStereoDepthReads(const bool aAtPresent) {
+void WebGLContext::TakeStereoDepthReads(const StereoTakeAt aAt) {
   std::array<StereoDepthRead*, std::tuple_size<decltype(mStereoDepthReads)>::value>
       order = {};
   size_t pending = 0;
@@ -2446,10 +2467,10 @@ void WebGLContext::TakeStereoDepthReads(const bool aAtPresent) {
         if (ok) {
           const double ms = (TimeStamp::Now() - start).ToMilliseconds();
           mStereoTaken++;
-          mStereoAtDraw += aAtPresent ? 0 : 1;
+          mStereoAtDraw += aAt == StereoTakeAt::Draw ? 1 : 0;
           mStereoTakeMs += ms;
           mStereoTakeMsMost = std::max(mStereoTakeMsMost, ms);
-          ApplyStereoDepthRead(answer, n, f, m, n < 1.0f, aAtPresent, ms);
+          ApplyStereoDepthRead(answer, n, f, m, n < 1.0f, aAt, ms);
         } else {
           mStereoDropped++;
         }
@@ -2496,12 +2517,13 @@ void WebGLContext::TakeStereoDepthReads(const bool aAtPresent) {
     }
     const double ms = (TimeStamp::Now() - start).ToMilliseconds();
     mStereoTaken++;
-    mStereoAtDraw += aAtPresent ? 0 : 1;
+    mStereoAtDraw += aAt == StereoTakeAt::Draw ? 1 : 0;
+    mStereoAtTimer += aAt == StereoTakeAt::Timer ? 1 : 0;
     mStereoTakeMs += ms;
     mStereoTakeMsMost = std::max(mStereoTakeMsMost, ms);
     last.joined = joined;
-    ApplyStereoDepthRead(last, nearest, farthest, most, nearest < 1.0f,
-                         aAtPresent, ms);
+    ApplyStereoDepthRead(last, nearest, farthest, most, nearest < 1.0f, aAt,
+                         ms);
   }
 }
 
@@ -2512,13 +2534,20 @@ void WebGLContext::ApplyStereoDepthRead(const StereoDepthRead& aRead,
                                         const float aNearest,
                                         const float aFarthest,
                                         const float aMost, const bool aThing,
-                                        const bool aAtPresent,
+                                        const StereoTakeAt aAt,
                                         const double aTakeMs) {
-  const uint32_t frames =
-      mStereoPresentSerial - aRead.present + (aAtPresent ? 2 : 1);
+  // Frames drawn before the answer was in: at a present the frame being
+  // presented and at a draw the frame being drawn count; between frames
+  // (the timer) none is drawn yet.
+  const uint32_t frames = mStereoPresentSerial - aRead.present +
+                          (aAt == StereoTakeAt::Present ? 2
+                           : aAt == StereoTakeAt::Draw  ? 1
+                                                        : 0);
   mStereoLagFrames += frames;
   mStereoLagMost = std::max(mStereoLagMost, frames);
-  const char* const where = aAtPresent ? "a present" : "a frame's first draw";
+  const char* const where = aAt == StereoTakeAt::Present ? "a present"
+                            : aAt == StereoTakeAt::Draw  ? "a frame's first draw"
+                                                         : "the timer, between frames";
   if (aRead.route == StereoRoute::Flat) {
     float nearest = 0.0f, farthest = 0.0f;
     bool read = aThing;
@@ -2556,8 +2585,19 @@ void WebGLContext::ApplyStereoDepthRead(const StereoDepthRead& aRead,
   if (!mStereoCamera) {
     return;
   }
+  // The frame on screen's own depth (LookAtStereoStill), when this answer is
+  // its: its own read, or that of the frame whose picture it repeats.
+  auto& still = mStereoStill;
+  const bool forStill = still.present && !still.answered &&
+                        still.answerFrom == aRead.present;
   if (!aThing) {
     mSceneState = webgl::StereoSceneState::FarPlaneOnly;
+    mStereoAnswerPresent = 0;
+    if (forStill) {
+      still.answered = true;
+      still.empty = true;
+      still.answeredAt = TimeStamp::Now();
+    }
     MOZ_LOG(gWebGLStereoLog, LogLevel::Debug,
             ("scene fit: no scene in the depth buffer (%s), read %u taken %u "
              "frames later at %s; take %.3f ms",
@@ -2570,14 +2610,37 @@ void WebGLContext::ApplyStereoDepthRead(const StereoDepthRead& aRead,
     return;
   }
   mStereoSceneMisses = 0;
-  mSceneState = webgl::StereoSceneState::Read;
+  if (mSceneState != webgl::StereoSceneState::Waiting) {
+    mSceneState = webgl::StereoSceneState::Read;
+  }
   const double a = mStereoFitA, b = mStereoFitB;
   const bool was = mStereoFitted;
+  const uint8_t kindsWere = mStereoFitKinds;
   mStereoFitNear = std::max(aNearest, 0.0f);
   mStereoFitFar = aRead.farEnd >= 0.0f ? aRead.farEnd : aFarthest;
   mSceneNearest = mStereoFitNear;
   mSceneFarthest = mStereoFitFar;
+  mStereoFitKinds = aRead.kinds ? aRead.kinds : 3;
   FitStereoToDepth();
+  mStereoAnswerPresent = aRead.present;
+  mStereoAnswerNear = mStereoFitNear;
+  mStereoAnswerFar = mStereoFitFar;
+  if (forStill) {
+    still.answered = true;
+    still.nearest = mStereoFitNear;
+    still.farthest = mStereoFitFar;
+    still.answeredAt = TimeStamp::Now();
+  }
+  if (kindsWere != mStereoFitKinds) {
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("scene fit: made for %s cameras now (read %u of present %u); "
+             "a camera of another kind draws its frame with the views "
+             "together until that frame is read",
+             mStereoFitKinds == 1   ? "perspective"
+             : mStereoFitKinds == 2 ? "orthographic"
+                                    : "perspective and orthographic",
+             aRead.serial, aRead.present));
+  }
   const bool changed = !was || a != mStereoFitA || b != mStereoFitB;
   MOZ_LOG(gWebGLStereoLog, changed ? LogLevel::Info : LogLevel::Debug,
           ("scene fit: nearest d %.7f farthest d %.7f%s -> parallax %.6f d "
@@ -2596,13 +2659,13 @@ void WebGLContext::ApplyStereoDepthRead(const StereoDepthRead& aRead,
   if (mStereoTaken % 20 == 0) {
     MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
             ("scene reads: %u issued (mean %.3f ms, most %.3f ms), %u taken "
-             "(mean %.3f ms, most %.3f ms; %u at a first draw; %.2f frames "
-             "later on the mean, most %u), %u not issued while three were on "
-             "their way, %u dropped",
+             "(mean %.3f ms, most %.3f ms; %u at a first draw, %u between "
+             "frames; %.2f frames later on the mean, most %u), %u not issued "
+             "while three were on their way, %u dropped",
              mStereoIssued, mStereoIssueMs / std::max(mStereoIssued, 1u),
              mStereoIssueMsMost, mStereoTaken,
              mStereoTakeMs / std::max(mStereoTaken, 1u), mStereoTakeMsMost,
-             mStereoAtDraw,
+             mStereoAtDraw, mStereoAtTimer,
              double(mStereoLagFrames) / std::max(mStereoTaken, 1u),
              mStereoLagMost, mStereoBusy, mStereoDropped));
   }
@@ -2675,6 +2738,7 @@ void WebGLContext::NoteStereoCameraTarget(const char* const aWhere,
 // depth and draws small items over it): the depth as they left it is read
 // then, and joined to the frame's other reads at its present.
 void WebGLContext::ReadStereoSceneAtClear(const GLbitfield aMask) {
+  mStereoFrame.drawing = true;
   if (aMask & LOCAL_GL_COLOR_BUFFER_BIT) {
     // A new picture (Onshape draws two in a frame): the present keeps the
     // newest read of the frame.
@@ -2708,9 +2772,12 @@ void WebGLContext::ReadStereoSceneAtClear(const GLbitfield aMask) {
   read.last = false;
   read.clearMask = aMask;
   read.draws = draws;
+  read.kinds = mStereoFrame.DominantKind();
   if (IssueStereoDepthRead(mDefaultFB->mFB, mDefaultFB->mSize, read)) {
     mStereoFrame.clearReads++;
     mStereoReadPictureDigest = mStereoPictureDigest;
+  } else {
+    mStereoFrame.clearReadMissed = true;
   }
 }
 
@@ -2729,7 +2796,11 @@ void WebGLContext::ReadStereoSceneAtClear(const GLbitfield aMask) {
 // its scene, the read made before that clear is the frame's
 // (ReadStereoSceneAtClear).
 void WebGLContext::ReadStereoSceneAtPresent() {
-  TakeStereoDepthReads(true);
+  // A frame the page drew: the canvas no longer waits for it.
+  if (mSceneState == webgl::StereoSceneState::Waiting) {
+    mSceneState = webgl::StereoSceneState::Read;
+  }
+  TakeStereoDepthReads(StereoTakeAt::Present);
   mStereoPresentSerial++;
   // Reads before a clear in an earlier frame that was never completed.
   for (auto& read : mStereoDepthReads) {
@@ -2742,9 +2813,18 @@ void WebGLContext::ReadStereoSceneAtPresent() {
   mStereoFrameDigest = 0;
   const StereoFrame frame = std::move(mStereoFrame);
   mStereoFrame = StereoFrame();
+  // This frame replaces the one on screen (LookAtStereoStill).
+  mStereoStill = StereoStill();
   if (!StaticPrefs::webgl_stereo_camera_scene_plane() || !mDefaultFB) {
     return;
   }
+  // Whose answer is this frame's depth, noted at every way out below: its own
+  // read, the read of the frame whose picture it repeats, kStereoNotRead when
+  // its picture was due and no read could be issued, 0 when it has nothing to
+  // read.
+  uint32_t answerFrom = 0;
+  auto noteStill =
+      MakeScopeExit([&]() { NoteStereoStill(frame, answerFrom); });
   MOZ_LOG(gWebGLStereoLog, LogLevel::Verbose,
           ("frame: cameras drew %u times into the canvas with depth, %u "
            "without, %u over the scene after a clear of its depth (read "
@@ -2821,6 +2901,11 @@ void WebGLContext::ReadStereoSceneAtPresent() {
       lastClearRead->frame = mStereoPresents;
       mStereoReadDigest = digest;
       mStereoReadTarget = fb;
+      mStereoLastReadPresent = mStereoPresentSerial;
+      answerFrom = mStereoPresentSerial;
+    } else {
+      answerFrom =
+          frame.clearReadMissed ? kStereoNotRead : mStereoLastReadPresent;
     }
     dropClearReads();
     return;
@@ -2832,6 +2917,7 @@ void WebGLContext::ReadStereoSceneAtPresent() {
     dropClearReads();
   }
   if (!due) {
+    answerFrom = mStereoLastReadPresent;
     return;
   }
   StereoDepthRead read;
@@ -2842,9 +2928,13 @@ void WebGLContext::ReadStereoSceneAtPresent() {
   read.pageFB = pageFB;
   read.last = true;
   read.draws = pageFB ? 0 : frame.canvasDepthSinceClear;
+  read.kinds = frame.DominantKind();
+  answerFrom = kStereoNotRead;
   if (IssueStereoDepthRead(fb, size, read)) {
     mStereoReadDigest = digest;
     mStereoReadTarget = fb;
+    mStereoLastReadPresent = mStereoPresentSerial;
+    answerFrom = mStereoPresentSerial;
   } else {
     // Not issued (no slot free, or an error): the frame's earlier reads
     // cannot be joined to its last.
@@ -2857,6 +2947,398 @@ void WebGLContext::ReadStereoSceneAtPresent() {
                    mStereoReadError);
     SaySceneUnreadable(reason);
   }
+}
+
+// A frame left on screen (row 1207, continuation 3). A page that draws only
+// when something changes (Onshape, three.js on demand) leaves its last frame
+// on screen; drawn before its own answer was in, it was drawn with the fit of
+// an earlier frame (a jump of its camera, the end of a turn, a first frame),
+// and stays that way until the page draws again. So each frame keeps the
+// parallax its scene was drawn with (NoteStereoDrawn); the answers are looked
+// at between frames on a short timer of the context's own (LookAtStereoStill,
+// part 1); when the answer of the frame on screen puts either of its ends more
+// than half an output pixel from where it was drawn, the page is given the
+// signal a real change of its window gives, once (part 2); and a frame outside
+// the person's limits that gets no new picture is presented again with the
+// left eye's picture in both eyes until the page draws (part 3).
+
+// What the frame's scene is drawn with, at each draw of a recognised camera
+// with depth into the canvas or into a framebuffer drawn per eye
+// (StereoEyeMatrix): the draws by kind, and at the first of them the fit in
+// force with the kind it was made for (a camera of the other kind draws with
+// the views together, part 4); before the first answer, a perspective camera
+// has the limits' default x' = x + s (w - C) for each eye
+// (webgl::StereoCameraEye), whose parallax is sep (1 - C / w) of the view's
+// width, with 1 / w = (2 d - 1 - depthA) / depthNumerator
+// (webgl::StereoCameraDistance), and an orthographic one the page's own view.
+// NoteStereoStill takes the parallax of the kind that drew most of it.
+void WebGLContext::NoteStereoDrawn(const uint8_t aKinds, const bool aCanvas) {
+  auto& frame = mStereoFrame;
+  // A scene drawn into a framebuffer drawn per eye: the timer takes no answer
+  // for a short while (kStereoPassMs), so that no fit changes between the
+  // passes of one frame; a pass no draw into the canvas follows (Onshape
+  // draws such passes between frames) is not a frame being drawn.
+  if (!aCanvas) {
+    frame.passAt = TimeStamp::Now();
+  }
+  // A program with cameras of both kinds counts as perspective.
+  auto& draws = aCanvas ? frame.canvasSceneDraws : frame.targetSceneDraws;
+  draws[(aKinds & 1) ? 0 : 1]++;
+  if (!frame.drawnSet) {
+    frame.drawnSet = true;
+    frame.drawnFitted = mStereoFitted;
+    frame.drawnFitKinds = mStereoFitKinds;
+    frame.drawnA = mStereoFitA;
+    frame.drawnB = mStereoFitB;
+  }
+  if (mStereoFitted || !(aKinds & 1) || frame.defaultKnown) {
+    return;
+  }
+  const auto& camera = mStereoUploadedPerspective;
+  if (!camera.set || camera.depthNumerator == 0.0f) {
+    return;
+  }
+  const double separation = mStereoSeparation;
+  const double c = camera.convergence;
+  const double numerator = camera.depthNumerator;
+  frame.defaultKnown = true;
+  frame.defaultA = -2.0 * separation * c / numerator;
+  frame.defaultB = separation * (1.0 + c * (1.0 + camera.depthA) / numerator);
+}
+
+double WebGLContext::StereoHalfPixel() const {
+  const double width = mStereoOutputWidth ? double(mStereoOutputWidth) : 1920.0;
+  return 0.5 * double(mStereoViewRatio) / width;
+}
+
+// The frame just presented is the one on screen now: what its scene was drawn
+// with and whose answer is its depth (ReadStereoSceneAtPresent). A frame that
+// drew no recognised camera with depth, or that has nothing to read, has
+// nothing to look after.
+void WebGLContext::NoteStereoStill(const StereoFrame& aFrame,
+                                   const uint32_t aAnswerFrom) {
+  const TimeStamp now = TimeStamp::Now();
+  const bool first = mStereoLastPresentAt.IsNull();
+  const double interval =
+      first ? 1e9 : (now - mStereoLastPresentAt).ToMilliseconds();
+  // A page shows a rhythm from its third frame on (an engine presents a frame
+  // or two while it loads, then starts its loop).
+  const bool early = mStereoPresentsSeen < 2;
+  mStereoPresentsSeen++;
+  mStereoLastPresentAt = now;
+  // The page's last intervals between presents while it draws (a second or
+  // more starts again).
+  if (interval >= kStereoDrawingByItselfMs) {
+    mStereoIntervals = {};
+  } else {
+    std::rotate(mStereoIntervals.rbegin(), mStereoIntervals.rbegin() + 1,
+                mStereoIntervals.rend());
+    mStereoIntervals[0] = interval;
+  }
+  double drawingWait =
+      interval < kStereoDrawingByItselfMs
+          ? 2.0 * *std::max_element(mStereoIntervals.begin(),
+                                    mStereoIntervals.end())
+          : 0.0;
+  // Presented while the person interacts with the page: drawn by itself in
+  // answer to that input (the first frame of a turn after a pause included).
+  if (mStereoInteracting) {
+    drawingWait = std::max(drawingWait, kStereoInteractingWaitMs);
+  }
+  // The page's first two frames: whether it draws by itself is not known yet
+  // (an engine's loop presents its next frame well within this).
+  if (early) {
+    drawingWait = std::max(drawingWait, kStereoFirstFrameWaitMs);
+  }
+  if (!aFrame.drawnSet || !aAnswerFrom || mStereoLimitShare <= 0.0f) {
+    return;
+  }
+  auto& still = mStereoStill;
+  still.present = mStereoPresentSerial;
+  still.at = now;
+  still.drawingWait = drawingWait;
+  // The parallax its scene was drawn with: that of the kind of camera that
+  // drew most of it.
+  const uint8_t dominant = aFrame.DominantKind();
+  still.known = true;
+  if (aFrame.drawnFitted) {
+    still.together = !(aFrame.drawnFitKinds & dominant);
+    if (!still.together) {
+      still.a = aFrame.drawnA;
+      still.b = aFrame.drawnB;
+    }
+  } else if (dominant == 2) {
+    still.together = true;
+  } else if (aFrame.defaultKnown) {
+    still.a = aFrame.defaultA;
+    still.b = aFrame.defaultB;
+  } else {
+    still.known = false;
+  }
+  still.answerFrom = aAnswerFrom;
+  if (aAnswerFrom != kStereoNotRead && aAnswerFrom == mStereoAnswerPresent) {
+    // It repeats the picture read last, whose answer is in.
+    still.answered = true;
+    still.nearest = mStereoAnswerNear;
+    still.farthest = mStereoAnswerFar;
+    still.answeredAt = now;
+  }
+  EnsureStereoLook();
+}
+
+// Part 1: the context's own timer, as WebGL polls its sync objects
+// (EnsurePollPendingSyncs_Pending), on the thread the context lives on; it is
+// set only while a frame on screen waits for its answer or for what follows
+// it, and never runs while nothing is pending.
+void WebGLContext::EnsureStereoLook() {
+  if (mStereoLook) {
+    return;
+  }
+  mStereoLook = NS_NewRunnableFunction(
+      "WebGLContext::LookAtStereoStill", [weak = WeakPtr{this}]() {
+        if (const auto strong = RefPtr{weak.get()}) {
+          strong->mStereoLook = nullptr;
+          strong->LookAtStereoStill();
+        }
+      });
+  if (const auto eventTarget = GetCurrentSerialEventTarget()) {
+    eventTarget->DelayedDispatch(do_AddRef(mStereoLook), kStereoLookMs);
+  } else {
+    mStereoLook = nullptr;
+    NS_WARNING("[EnsureStereoLook] GetCurrentSerialEventTarget() -> nullptr");
+  }
+}
+
+void WebGLContext::LookAtStereoStill() {
+  const FuncScope funcScope(*this, "<stereoLook>");
+  if (IsContextLost() || !mStereoCamera) {
+    return;
+  }
+  // A frame being drawn for the canvas is drawn with one fit: nothing is
+  // taken until its present, which looks again.
+  const TimeStamp now = TimeStamp::Now();
+  if (mStereoFrame.drawing) {
+    if (mStereoStill.present && !mStereoStill.done &&
+        (now - mStereoLastPresentAt).ToMilliseconds() < kStereoLookBoundMs) {
+      EnsureStereoLook();
+    }
+    return;
+  }
+  const gl::GLContext::TlsScope inTls(gl);
+  const auto anyPending = [&]() {
+    return std::any_of(mStereoDepthReads.begin(), mStereoDepthReads.end(),
+                       [](const StereoDepthRead& aRead) {
+                         return aRead.fence &&
+                                aRead.route == StereoRoute::Camera;
+                       });
+  };
+  bool pending = anyPending();
+  const bool passing =
+      !mStereoFrame.passAt.IsNull() &&
+      (now - mStereoFrame.passAt).ToMilliseconds() < kStereoPassMs;
+  if (pending && !passing) {
+    // The zero-time check of a frame's first draw (TakeStereoDepthReads).
+    TakeStereoDepthReads(StereoTakeAt::Timer);
+    pending = anyPending();
+  }
+  auto& still = mStereoStill;
+  const bool onScreen =
+      still.present && still.present == mStereoPresentSerial && !still.done;
+  bool more = false;
+  if (pending) {
+    // Looked at for kStereoAnswerBoundMs after the last present; after that
+    // the next present or draw takes them.
+    more = (now - mStereoLastPresentAt).ToMilliseconds() < kStereoAnswerBoundMs;
+  }
+  if (!onScreen) {
+    if (more) {
+      EnsureStereoLook();
+    }
+    return;
+  }
+  const double sinceShown = (now - still.at).ToMilliseconds();
+  // A page that draws by itself replaces its frame within its own intervals:
+  // the signal waits (StereoStill::drawingWait).
+  const double drawingWait = still.drawingWait;
+  const auto signal = [&](const char* aWhy) {
+    still.signalled = true;
+    still.signalledAt = now;
+    mStereoSignals++;
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("still frame: present %u %s, %.1f ms after its present: the page "
+             "is given the signal a change of its window gives, for a new "
+             "picture (signal %u)",
+             still.present, aWhy, sinceShown, mStereoSignals));
+    if (mHost) {
+      mHost->StereoRedraw(webgl::StereoRedraw::Signal);
+    }
+  };
+  if (!still.answered) {
+    if (still.answerFrom == kStereoNotRead && !pending &&
+        mSceneState == webgl::StereoSceneState::Read) {
+      // Its picture was due and could not be read (three reads on their
+      // way): a new picture of it can be.
+      if (sinceShown < drawingWait) {
+        EnsureStereoLook();
+        return;
+      }
+      still.done = true;
+      signal("was not read (three reads were on their way)");
+      return;
+    }
+    if (more) {
+      EnsureStereoLook();
+    } else {
+      still.done = true;
+    }
+    return;
+  }
+  if (still.empty) {
+    still.done = true;
+    return;
+  }
+  // Where the frame's ends stand as drawn, and where the fit in force puts
+  // them, as shares of the view's width; in output pixels for the log.
+  const double half = StereoHalfPixel();
+  const double pixels = 0.5 / half;
+  const double ratio = mStereoViewRatio;
+  const double sunk = mStereoSunkPx / 1920.0 * ratio;
+  const double popped = mStereoPoppedPx / 1920.0 * ratio;
+  const double nearest = still.nearest, farthest = still.farthest;
+  const double drawnNear = still.together ? 0.0 : still.a * nearest + still.b;
+  const double drawnFar = still.together ? 0.0 : still.a * farthest + still.b;
+  const double fitNear = mStereoFitA * nearest + mStereoFitB;
+  const double fitFar = mStereoFitA * farthest + mStereoFitB;
+  const bool stale = !still.known || std::fabs(drawnNear - fitNear) > half ||
+                     std::fabs(drawnFar - fitFar) > half;
+  if (!stale) {
+    still.done = true;
+    if (more) {
+      EnsureStereoLook();
+    }
+    return;
+  }
+  const auto outsideOf = [&](const double aParallax) {
+    return aParallax < -popped - half || aParallax > sunk + half;
+  };
+  const bool outside =
+      still.known && (outsideOf(drawnNear) || outsideOf(drawnFar));
+  char drawn[160];
+  if (!still.known) {
+    SprintfLiteral(drawn,
+                   "drawn before the scene was read, with a camera whose depth "
+                   "terms are not known");
+  } else {
+    SprintfLiteral(drawn,
+                   "drawn %s: its nearest thing at %.2f px and its farthest "
+                   "at %.2f px, %.2f and %.2f px under the fit now",
+                   still.together ? "with the views together"
+                                  : "with an earlier fit",
+                   drawnNear * pixels, drawnFar * pixels, fitNear * pixels,
+                   fitFar * pixels);
+  }
+  if (!still.signalled) {
+    if (sinceShown < drawingWait) {
+      EnsureStereoLook();
+      return;
+    }
+    signal(drawn);
+    EnsureStereoLook();
+    return;
+  }
+  if ((now - still.signalledAt).ToMilliseconds() < kStereoFlatAfterMs) {
+    EnsureStereoLook();
+    return;
+  }
+  // Part 3: no new picture.
+  still.done = true;
+  if (outside) {
+    mStereoFlatPresents++;
+    mSceneState = webgl::StereoSceneState::Waiting;
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("still frame: present %u %s, outside the person's limits (sunk "
+             "%.2f px, popped %.2f px), and no new picture %.1f ms after the "
+             "signal: presented again with the left eye's picture in both "
+             "eyes until the page draws (flat present %u)",
+             still.present, drawn, sunk * pixels, popped * pixels,
+             (now - still.signalledAt).ToMilliseconds(), mStereoFlatPresents));
+    if (mHost) {
+      mHost->StereoRedraw(webgl::StereoRedraw::Flat);
+    }
+  } else if (still.together) {
+    mSceneState = webgl::StereoSceneState::Waiting;
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("still frame: present %u %s, and no new picture %.1f ms after "
+             "the signal: it stays flat until the page draws, and the 3D "
+             "Canvas menu says why",
+             still.present, drawn,
+             (now - still.signalledAt).ToMilliseconds()));
+    if (mHost) {
+      mHost->StereoRedraw(webgl::StereoRedraw::Told);
+    }
+  } else {
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("still frame: present %u %s, and no new picture %.1f ms after "
+             "the signal: %s, so it stays as drawn",
+             still.present, drawn,
+             (now - still.signalledAt).ToMilliseconds(),
+             still.known ? "inside the person's limits"
+                         : "its parallax as drawn is not known"));
+  }
+}
+
+// Part 3: the frame on screen presented again with the left eye's picture in
+// both eyes. The swap chain keeps the frame on screen as its front buffer, so
+// no copy of the picture is held for this: its left half is copied into both
+// halves of the next surface.
+bool WebGLContext::PresentStereoFlatAgain(
+    gl::SwapChain& aSwapChain, const webgl::SwapChainOptions& aOptions) {
+  const auto front = aSwapChain.FrontBuffer();
+  if (!front || front->mDesc.size.width < 2) {
+    MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+            ("still frame: no frame on screen to present again flat: "
+             "presented as drawn"));
+    return PresentInto(aSwapChain, aOptions);
+  }
+  OnEndOfFrame();
+  const auto size = front->mDesc.size;
+  auto presenter = aSwapChain.Acquire(size, front->mDesc.colorSpace,
+                                      front->mDesc.transferFunction);
+  if (!presenter) {
+    GenerateWarning("Swap chain surface creation failed.");
+    LoseContext();
+    return false;
+  }
+  // A swap chain with a pool of one gives the front buffer back: its left
+  // half is then copied into its right half.
+  const bool same = presenter->BackBuffer().get() == front.get();
+  if (!same) {
+    front->BeginRead();
+  }
+  if (mScissorTestEnabled) {
+    gl->fDisable(LOCAL_GL_SCISSOR_TEST);
+  }
+  const int half = size.width / 2;
+  gl->fBindFramebuffer(LOCAL_GL_READ_FRAMEBUFFER,
+                       front->mFb ? front->mFb->mFB : 0);
+  gl->fBindFramebuffer(LOCAL_GL_DRAW_FRAMEBUFFER, presenter->Fb());
+  if (!same) {
+    gl->fBlitFramebuffer(0, 0, half, size.height, 0, 0, half, size.height,
+                         LOCAL_GL_COLOR_BUFFER_BIT, LOCAL_GL_NEAREST);
+  }
+  gl->fBlitFramebuffer(0, 0, half, size.height, half, 0, 2 * half,
+                       size.height, LOCAL_GL_COLOR_BUFFER_BIT,
+                       LOCAL_GL_NEAREST);
+  if (mScissorTestEnabled) {
+    gl->fEnable(LOCAL_GL_SCISSOR_TEST);
+  }
+  if (!same) {
+    front->EndRead();
+  }
+  MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+          ("still frame: present %u presented again flat, %dx%d",
+           mStereoStill.present, size.width, size.height));
+  return true;
 }
 
 void WebGLContext::NoteStereoMatrices(const void* const aData,
@@ -2886,6 +3368,7 @@ bool WebGLContext::PresentInto(gl::SwapChain& swapChain,
     ReadXRScene(*mDefaultFB, options);
   }
   mStereoFrame.polled = false;
+  mStereoFrame.drawing = false;
 
   const auto size = mDefaultFB->mSize;
   // The camera hack presents both eyes, full side by side, left eye first.
@@ -3154,6 +3637,9 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
 
   // The camera hack's depth for the canvas's site.
   if (!xrFb && !webvr && options.stereoCamera) {
+    mStereoOutputWidth = options.stereoOutputWidth;
+    mStereoInteracting =
+        options.stereoPresentFlags & webgl::kStereoPresentInteracting;
     SetStereoSeparation(options.stereoSunk, options.stereoPopped,
                         options.stereoViewRatio);
   }
@@ -3165,6 +3651,12 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
       mStereoRightResolvedFB = nullptr;
       mStereoPresents = 0;
       mStereoFitted = false;
+      mStereoFitKinds = 0;
+      mStereoStill = StereoStill();
+      mStereoAnswerPresent = 0;
+      if (mSceneState == webgl::StereoSceneState::Waiting) {
+        mSceneState = webgl::StereoSceneState::None;
+      }
       mStereoFrameDigest = 0;
       mStereoReadDigest = 0;
       mStereoReadTarget = 0;
@@ -3197,7 +3689,18 @@ void WebGLContext::Present(WebGLFramebuffer* const xrFb,
   if (maybeFB) {
     valid = PresentIntoXR(*swapChain, *maybeFB);
   } else if (swapChain != &mFlatXRSwapChain) {
-    valid = PresentInto(*swapChain, options);
+    // The frame on screen again, flat (LookAtStereoStill), unless the page
+    // drew since: then that frame is presented as drawn.
+    const bool askedFlat =
+        options.stereoPresentFlags & webgl::kStereoPresentFlatAgain;
+    const bool flatAgain = askedFlat && mStereoCamera && !mStereoFrame.drawing;
+    if (askedFlat && !flatAgain) {
+      MOZ_LOG(gWebGLStereoLog, LogLevel::Info,
+              ("still frame: the page drew before it could be presented "
+               "again flat: presented as drawn"));
+    }
+    valid = flatAgain ? PresentStereoFlatAgain(*swapChain, options)
+                      : PresentInto(*swapChain, options);
   }
   if (!valid) {
     EnsureContextLostRemoteTextureOwner(options);
@@ -3226,7 +3729,7 @@ void WebGLContext::ReadXRScene(const gl::MozFramebuffer& fb,
   // and taken when it has come back.
   if ((!options.flatXR || StaticPrefs::webgl_stereo_camera_scene_plane()) &&
       options.stereoDepthNumerator != 0.0f) {
-    TakeStereoDepthReads(true);
+    TakeStereoDepthReads(StereoTakeAt::Present);
     mStereoPresentSerial++;
     mStereoXRPresents++;
     mSceneWatch = true;

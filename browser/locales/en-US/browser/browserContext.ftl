@@ -297,6 +297,10 @@ main-context-menu-canvas-stereo-flat-depth =
 main-context-menu-canvas-stereo-flat-limits =
     .label = Flat: the desktop does not tell your depth limits
 
+main-context-menu-canvas-stereo-flat-waiting =
+    .label = Flat: the page has not drawn since its camera changed
+    .tooltiptext = Flat: the page has not drawn since its camera changed, so the two views wait for its next picture
+
 main-context-menu-stereo-display-settings =
     .label = Display Configuration
 

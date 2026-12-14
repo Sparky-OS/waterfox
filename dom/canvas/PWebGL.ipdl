@@ -108,6 +108,10 @@ child:
 
   // Triggered when the id from FenceSync completes.
   async OnSyncComplete(uint64_t id);
+
+  // The camera hack's frame on screen was drawn with a fit its own depth does
+  // not match (webgl::StereoRedraw).
+  async StereoRedraw(uint8_t aKind);
 };
 
 } // dom

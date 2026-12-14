@@ -691,7 +691,7 @@ static bool HasInstancedDrawing(const WebGLContext& webgl) {
 void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
   if (!mStereoFrame.polled) {
     mStereoFrame.polled = true;
-    TakeStereoDepthReads(false);
+    TakeStereoDepthReads(StereoTakeAt::Draw);
   }
   // A draw with the depth test off leaves nothing in the depth buffer (OpenGL
   // ES 3.0 section 4.1.5: "When disabled, the depth comparison and subsequent
@@ -718,6 +718,11 @@ void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
     mStereoFrame.orthographicNoDepth += (aKinds >> 1) & 1;
   };
   if (StereoCameraDraws()) {
+    // A frame for the canvas is being drawn (LookAtStereoStill); draws into
+    // the page's own framebuffers leave the frame on screen as it is until it
+    // draws into the canvas (Onshape picks into small ones and draws its hover
+    // highlight into one drawn per eye between frames, presenting nothing).
+    mStereoFrame.drawing = true;
     // Drawn over the scene after the page cleared the canvas's depth: the
     // page's own view in both eyes (ReadStereoSceneAtClear).
     const bool over = mStereoFrame.overScene;
@@ -728,6 +733,10 @@ void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
     const uint8_t kinds = UploadStereoCameras(left, flat);
     if (noDepth && !over) {
       note(kinds, flat);
+    }
+    if (kinds && !noDepth && !over) {
+      // The scene: what it is drawn with (row 1207, continuation 3).
+      NoteStereoDrawn(kinds, true);
     }
     if (kinds && over) {
       mStereoFrame.overSceneDraws++;
@@ -793,6 +802,7 @@ void WebGLContext::DrawPerEye(const std::function<void()>& aDraw) {
         it = targets.end() - 1;
       }
       it->draws++;
+      NoteStereoDrawn(kinds, false);
     }
     aDraw();
     ApplyStereoTwinDrawBuffers(fb);

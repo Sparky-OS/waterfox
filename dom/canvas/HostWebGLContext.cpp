@@ -79,6 +79,10 @@ void HostWebGLContext::JsWarning(const std::string& text) const {
   (void)mOwner->SendJsWarning(text);
 }
 
+void HostWebGLContext::StereoRedraw(const webgl::StereoRedraw aKind) const {
+  (void)mOwner->SendStereoRedraw(uint8_t(aKind));
+}
+
 Maybe<layers::SurfaceDescriptor> HostWebGLContext::GetFrontBuffer(
     const ObjectId xrFb, const bool webvr) const {
   return mContext->GetFrontBuffer(AutoResolve(xrFb), webvr);

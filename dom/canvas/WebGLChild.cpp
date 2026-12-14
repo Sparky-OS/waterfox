@@ -168,4 +168,14 @@ mozilla::ipc::IPCResult WebGLChild::RecvOnSyncComplete(
   return IPC_OK();
 }
 
+mozilla::ipc::IPCResult WebGLChild::RecvStereoRedraw(const uint8_t aKind) const {
+  if (!mContext) return IPC_OK();
+  if (aKind < uint8_t(webgl::StereoRedraw::Signal) ||
+      aKind > uint8_t(webgl::StereoRedraw::Told)) {
+    return IPC_OK();
+  }
+  mContext->OnStereoRedraw(webgl::StereoRedraw(aKind));
+  return IPC_OK();
+}
+
 }  // namespace mozilla::dom

@@ -573,6 +573,9 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
     // draws with depth since the canvas's depth was cleared before.
     GLbitfield clearMask = 0;
     uint32_t draws = 0;
+    // The kind of camera that drew most of the frame's scene (1 perspective,
+    // 2 orthographic): the fit its answer makes is for it (StereoEyeMatrix).
+    uint8_t kinds = 0;
   };
   bool IssueStereoDepthRead(GLuint aFB, gfx::IntSize aSize,
                             const StereoDepthRead& aFor);
@@ -583,11 +586,24 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
   void ReadStereoSceneAtClear(GLbitfield aMask);
 
  private:
-  // At the frame's first draw (aAtPresent false) and at a present.
-  void TakeStereoDepthReads(bool aAtPresent);
+  // At the frame's first draw, at a present, and between frames on the
+  // context's own short timer (LookAtStereoStill).
+  enum class StereoTakeAt : uint8_t { Draw, Present, Timer };
+  void TakeStereoDepthReads(StereoTakeAt aAt);
   void ApplyStereoDepthRead(const StereoDepthRead& aRead, float aNearest,
                             float aFarthest, float aMost, bool aThing,
-                            bool aAtPresent, double aTakeMs);
+                            StereoTakeAt aAt, double aTakeMs);
+  // A frame left on screen with a fit its own depth does not match (row 1207,
+  // continuation 3): the answers are looked at without a draw, the page is
+  // asked once for a new picture, and a frame outside the person's limits
+  // that gets none is presented again flat (NoteStereoStill below).
+  void NoteStereoDrawn(uint8_t aKinds, bool aCanvas);
+  void EnsureStereoLook();
+  void LookAtStereoStill();
+  bool PresentStereoFlatAgain(gl::SwapChain& aSwapChain,
+                              const webgl::SwapChainOptions& aOptions);
+  // Half a pixel of the output as a share of the canvas's width.
+  double StereoHalfPixel() const;
   bool EnsureStereoReduce();
   void FitStereoToDepth();
   // The separation the eyes are drawn with before the scene is read.
@@ -1500,8 +1516,24 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
   double mStereoFitB = 0.0;
   float mStereoFitNear = 0.0f;
   float mStereoFitFar = 0.0f;
+  // The kind of camera the fit was made for (StereoDepthRead::kinds): a
+  // camera of the other kind says nothing about the depth the fit was read
+  // in, so it draws the page's own view in both eyes until a frame it draws
+  // most of is read.
+  uint8_t mStereoFitKinds = 0;
   float mStereoDefaultSeparation = 0.0f;
   float mStereoViewRatio = 1.0f;
+  uint16_t mStereoOutputWidth = 0;
+  // The depth terms of the perspective camera uploaded last for the left eye
+  // (UploadStereoCameras), for the parallax a frame drawn before the first
+  // answer has (NoteStereoDrawn).
+  struct StereoUploadedCamera {
+    bool set = false;
+    float convergence = 0.0f;
+    float depthA = 0.0f;
+    float depthNumerator = 0.0f;
+  };
+  mutable StereoUploadedCamera mStereoUploadedPerspective;
   // The depth range in force (gl.depthRange), for the fit's terms in clip
   // space.
   float mDepthRangeNear = 0.0f;
@@ -1547,8 +1579,112 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
     uint32_t orthographicNoDepth = 0;
     std::vector<StereoFrameTarget> targets;
     bool polled = false;
+    // The page drew or cleared into the canvas since the last present (a
+    // frame for the canvas is being drawn): the timer takes no answer then,
+    // and a present asked to show the frame on screen again flat shows this
+    // one as drawn.
+    bool drawing = false;
+    // The last scene pass into a framebuffer drawn per eye (NoteStereoDrawn).
+    TimeStamp passAt;
+    // A read due before a clear of the canvas's depth could not be issued.
+    bool clearReadMissed = false;
+    // Its scene: the draws of a recognised camera with depth into the canvas
+    // and into the page's framebuffers drawn per eye, each by kind
+    // (perspective, orthographic), and what they were drawn with
+    // (NoteStereoDrawn): the fit in force and the kind it was made for,
+    // P(d) = drawnA d + drawnB of the view's width; before the first answer,
+    // a perspective camera's default, when its depth terms are known.
+    bool drawnSet = false;
+    std::array<uint32_t, 2> canvasSceneDraws = {0, 0};
+    std::array<uint32_t, 2> targetSceneDraws = {0, 0};
+    bool drawnFitted = false;
+    uint8_t drawnFitKinds = 0;
+    double drawnA = 0.0;
+    double drawnB = 0.0;
+    bool defaultKnown = false;
+    double defaultA = 0.0;
+    double defaultB = 0.0;
+    // The kind of camera that drew most of its scene into the target read
+    // (1 perspective, 2 orthographic; 0 none): the canvas when cameras drew
+    // into it with depth, else the page's framebuffers drawn per eye (Onshape
+    // also fills a small framebuffer drawn per eye with an orthographic
+    // camera in Perspective view). Its read's fit is made for that kind.
+    uint8_t DominantKind() const {
+      const auto& draws =
+          canvasSceneDraws[0] + canvasSceneDraws[1] ? canvasSceneDraws
+                                                    : targetSceneDraws;
+      if (!draws[0] && !draws[1]) {
+        return 0;
+      }
+      return draws[0] >= draws[1] ? 1 : 2;
+    }
   };
   StereoFrame mStereoFrame;
+  // The frame on screen (the last present of the page's own), what it was
+  // drawn with, its own depth once answered, and what was done for it.
+  struct StereoStill {
+    uint32_t present = 0;  // 0: none to look after
+    TimeStamp at;
+    // How long it stays on screen before the page is asked for a new picture:
+    // none when the page was not drawing (its present came a second or more
+    // after the one before), else twice the longest of the page's last four
+    // intervals between presents (it may be drawing by itself).
+    double drawingWait = 0.0;
+    bool known = false;
+    bool together = false;
+    double a = 0.0;
+    double b = 0.0;
+    // The present whose answer is its depth: its own, or that of the frame
+    // read last when it repeats that frame's picture; kStereoNotRead when
+    // its picture was due and could not be read.
+    uint32_t answerFrom = 0;
+    bool answered = false;
+    bool empty = false;
+    float nearest = 0.0f;
+    float farthest = 0.0f;
+    TimeStamp answeredAt;
+    bool signalled = false;
+    TimeStamp signalledAt;
+    bool done = false;
+  };
+  StereoStill mStereoStill;
+  void NoteStereoStill(const StereoFrame& aFrame, uint32_t aAnswerFrom);
+  TimeStamp mStereoLastPresentAt;
+  uint32_t mStereoLastReadPresent = 0;
+  uint32_t mStereoAnswerPresent = 0;
+  float mStereoAnswerNear = 0.0f;
+  float mStereoAnswerFar = 0.0f;
+  static constexpr uint32_t kStereoNotRead = UINT32_MAX;
+  RefPtr<nsIRunnable> mStereoLook;
+  uint32_t mStereoSignals = 0;
+  uint32_t mStereoFlatPresents = 0;
+  // How often the context looks at answers on their way and at the frame on
+  // screen, and for how long after a present it waits for an answer (row
+  // 1207, continuation 3): the same zero-time check as at a draw, never a
+  // wait. WebGL's own sync objects are polled four times a frame
+  // (kPollPendingSyncs_DelayMs).
+  static constexpr uint32_t kStereoLookMs = 4;
+  static constexpr double kStereoAnswerBoundMs = 250.0;
+  // A page that presented its frame less than this after the one before may
+  // be drawing by itself (Onshape's heavy frames come 0.2 to 0.3 s apart in a
+  // turn): StereoStill::drawingWait.
+  static constexpr double kStereoDrawingByItselfMs = 1000.0;
+  std::array<double, 4> mStereoIntervals = {};
+  // The person is interacting with the page (kStereoPresentInteracting): its
+  // frame waits at least this before the page is asked.
+  bool mStereoInteracting = false;
+  static constexpr double kStereoInteractingWaitMs = 300.0;
+  static constexpr double kStereoFirstFrameWaitMs = 150.0;
+  uint32_t mStereoPresentsSeen = 0;
+  // The time a page has to answer the signal with a new picture before a
+  // frame outside the limits is presented again flat.
+  static constexpr double kStereoFlatAfterMs = 100.0;
+  // The longest the timer waits for a frame being drawn for the canvas to be
+  // presented.
+  static constexpr double kStereoLookBoundMs = 1000.0;
+  // How long after a scene pass into a framebuffer drawn per eye no answer is
+  // taken (the canvas's draws of that frame follow within it).
+  static constexpr double kStereoPassMs = 50.0;
   // The page's own framebuffer the immersive session drew its scene into in
   // this frame (0: the session's own), and its size.
   GLuint mFlatSceneFB = 0;
@@ -1579,6 +1715,7 @@ class WebGLContext : public VRefCounted, public SupportsWeakPtr {
   uint32_t mStereoBusy = 0;
   uint32_t mStereoDropped = 0;
   uint32_t mStereoAtDraw = 0;
+  uint32_t mStereoAtTimer = 0;
   double mStereoIssueMs = 0.0;
   double mStereoIssueMsMost = 0.0;
   double mStereoTakeMs = 0.0;

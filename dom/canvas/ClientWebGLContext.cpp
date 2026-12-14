@@ -34,7 +34,9 @@
 #include "mozilla/dom/GeneratePlaceholderCanvasData.h"
 #include "mozilla/dom/HTMLCanvasElement.h"
 #include "mozilla/PermissionManager.h"
+#include "mozilla/dom/PointerEventHandler.h"
 #include "mozilla/PresShell.h"
+#include "mozilla/dom/UserActivation.h"
 #include "nsPresContext.h"
 #include "nsIFrame.h"
 #include "mozilla/dom/ToJSValue.h"
@@ -578,10 +580,82 @@ void ClientWebGLContext::Present(WebGLFramebufferJS* const xrFb,
     // how far the scene's plane lets the nearest thing come. Read at every
     // present, so a change in the person's limits is followed.
     ReadStereoLimits(&asyncOptions.stereoSunk, &asyncOptions.stereoPopped,
-                     &asyncOptions.stereoViewRatio);
+                     &asyncOptions.stereoViewRatio,
+                     &asyncOptions.stereoOutputWidth);
     asyncOptions.stereoMode = uint8_t(StereoMode::LEFT_RIGHT);
+    // The frame on screen again with the left eye's picture in both eyes,
+    // as the host asked (OnStereoRedraw); a frame drawn since is presented
+    // as drawn.
+    asyncOptions.stereoPresentFlags =
+        (mStereoFlatAgain ? webgl::kStereoPresentFlatAgain : 0) |
+        (StereoPersonInteracting() ? webgl::kStereoPresentInteracting : 0);
+    mStereoFlatAgain = false;
   }
   Run<RPROC(Present)>(xrFb ? xrFb->mId : 0, type, webvr, asyncOptions);
+  if (!xrFb && mSceneState == webgl::StereoSceneState::Waiting) {
+    // Whether the canvas still waits for the page's next picture after this
+    // present (the 3D Canvas menu says why it is flat while it does).
+    AskStereoScene();
+  }
+}
+
+static LazyLogModule gWebGLStereoClientLog("WebGLStereo");
+
+// The person is interacting with the page: a mouse button held (a drag), or a
+// key or a button pressed or released less than 300 ms ago (UserActivation
+// counts those, not moves or the wheel). The page's frames are then drawn by
+// itself in answer, and the host does not ask it for a new picture yet.
+bool ClientWebGLContext::StereoPersonInteracting() {
+  if (!NS_IsMainThread()) {
+    return false;
+  }
+  // The buttons of the last mouse event a page of this process was given
+  // (PointerEventHandler::RecordMouseButtons).
+  if (const auto* mouse = PointerEventHandler::GetLastMouseInfo()) {
+    if (mouse->mLastButtons) {
+      return true;
+    }
+  }
+  const TimeStamp last = dom::UserActivation::LatestUserInputStart();
+  return !last.IsNull() && (TimeStamp::Now() - last).ToMilliseconds() < 300.0;
+}
+
+// The camera hack's frame on screen was drawn with a fit its own depth does
+// not match (row 1207, continuation 3; WebGLContext::LookAtStereoStill): the
+// page is given the signal a real change of its window gives, a resize event
+// at its window run in the rendering steps as at a real resize, its size
+// unchanged, so that it draws again; or the frame is presented again flat;
+// or it is flat already, and the menu says why.
+void ClientWebGLContext::OnStereoRedraw(const webgl::StereoRedraw aKind) {
+  switch (aKind) {
+    case webgl::StereoRedraw::Signal: {
+      PresShell* presShell = nullptr;
+      if (NS_IsMainThread() && mCanvasElement) {
+        presShell = mCanvasElement->OwnerDoc()->GetPresShell();
+      }
+      if (presShell) {
+        presShell->ScheduleResizeEventIfNeeded(
+            PresShell::ResizeEventKind::Regular);
+      }
+      MOZ_LOG(gWebGLStereoClientLog, LogLevel::Info,
+              ("still frame: %s",
+               presShell ? "a resize event at the page's window, its size "
+                           "unchanged, for a new picture"
+                         : "no window to signal (a canvas in a worker or "
+                           "without a document)"));
+      return;
+    }
+    case webgl::StereoRedraw::Flat:
+      mSceneState = webgl::StereoSceneState::Waiting;
+      mStereoFlatAgain = true;
+      MarkCanvasDirty();
+      MOZ_LOG(gWebGLStereoClientLog, LogLevel::Info,
+              ("still frame: presented again flat at the next paint"));
+      return;
+    case webgl::StereoRedraw::Told:
+      mSceneState = webgl::StereoSceneState::Waiting;
+      return;
+  }
 }
 
 // The depth terms of the projection the session's views carry (XRSession
@@ -690,9 +764,15 @@ void ClientWebGLContext::LookForStereoCamera(const GLenum target,
 // pixel of a view 1920 wide; false (both 0) where they are not known.
 bool ClientWebGLContext::ReadStereoLimits(uint16_t* const aSunk,
                                           uint16_t* const aPopped,
-                                          uint32_t* const aViewRatio) const {
+                                          uint32_t* const aViewRatio,
+                                          uint16_t* const aOutputWidth) const {
   *aSunk = *aPopped = 0;
   *aViewRatio = 0;
+  const auto tellOutputWidth = [&](const int32_t aWidth) {
+    if (aOutputWidth) {
+      *aOutputWidth = uint16_t(std::clamp<int32_t>(aWidth, 0, 65535));
+    }
+  };
   if (!NS_IsMainThread() || !mCanvasElement) {
     // A canvas in a worker has no window to ask: the limits the process was
     // last told (BrowserChild, or a main thread canvas), the canvas taken as
@@ -705,6 +785,7 @@ bool ClientWebGLContext::ReadStereoLimits(uint16_t* const aSunk,
     *aPopped = uint16_t(std::clamp<int32_t>(
         widget::StereoDepthProcessLimits::sPopped100 / 10, 0, 65535));
     const int32_t outputWidth = widget::StereoDepthProcessLimits::sOutputWidth;
+    tellOutputWidth(outputWidth);
     if (outputWidth > 0 && mRequestedSize.x >= 1) {
       *aViewRatio = uint32_t(std::clamp(
           std::lround(1000.0 * outputWidth / double(mRequestedSize.x)), 1L,
@@ -732,6 +813,7 @@ bool ClientWebGLContext::ReadStereoLimits(uint16_t* const aSunk,
   // canvas with no frame yet (a script has just made it and no layout has
   // run) is taken as shown at the size of its drawing buffer.
   const int32_t outputWidth = nsDisplayStereoDepth::OutputWidthFor(frame);
+  tellOutputWidth(outputWidth);
   double canvasWidth = double(mRequestedSize.x);
   if (nsIFrame* canvasFrame = mCanvasElement->GetPrimaryFrame()) {
     canvasWidth = double(canvasFrame->GetContentRect().Width()) /
@@ -746,8 +828,6 @@ bool ClientWebGLContext::ReadStereoLimits(uint16_t* const aSunk,
       outputWidth);
   return true;
 }
-
-static LazyLogModule gWebGLStereoClientLog("WebGLStereo");
 
 // The browser's own notification bar tells the person that a 3D scene stays
 // flat because the desktop does not tell the browser the person's depth limits
@@ -832,6 +912,9 @@ void ClientWebGLContext::GetStereoView(nsAString& aState) const {
     case webgl::StereoSceneState::Unreadable:
     case webgl::StereoSceneState::FarPlaneOnly:
       aState.AssignLiteral("no-depth");
+      return;
+    case webgl::StereoSceneState::Waiting:
+      aState.AssignLiteral("waiting");
       return;
     default:
       aState.AssignLiteral("pair");

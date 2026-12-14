@@ -1139,11 +1139,13 @@ export class nsContextMenu {
       this.setItemAttr("context-canvas-stereo-off", "checked", !on);
       // Why the canvas's scene stays flat with 3D Canvas on (no silent
       // fallback): a camera the browser does not recognise, no depth to fit
-      // the two views to, no depth limits from the desktop.
+      // the two views to, no depth limits from the desktop, or a page that
+      // has not drawn since its camera changed.
       const why = {
         "no-camera": "main-context-menu-canvas-stereo-flat-camera",
         "no-depth": "main-context-menu-canvas-stereo-flat-depth",
         "no-limits": "main-context-menu-canvas-stereo-flat-limits",
+        waiting: "main-context-menu-canvas-stereo-flat-waiting",
       }[this.canvasStereoView];
       const said = on && !x3dViewer && !!why;
       this.showItem("context-canvas-stereo-view", said);

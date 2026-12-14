@@ -58,6 +58,7 @@ class WebGLChild final : public PWebGLChild, public SupportsWeakPtr {
   mozilla::ipc::IPCResult RecvJsWarning(const std::string&) const;
   mozilla::ipc::IPCResult RecvOnContextLoss(webgl::ContextLossReason) const;
   mozilla::ipc::IPCResult RecvOnSyncComplete(webgl::ObjectId) const;
+  mozilla::ipc::IPCResult RecvStereoRedraw(uint8_t aKind) const;
 };
 
 }  // namespace dom

@@ -838,6 +838,28 @@ enum class StereoSceneState : int32_t {
   NoDepthBuffer = 3,
   // Reading the depth buffer failed (a GL error).
   Unreadable = 4,
+  // The camera hack: the frame on screen was drawn with a fit its own depth
+  // does not match, and the page has not drawn since: it is shown flat until
+  // its next picture.
+  Waiting = 5,
+};
+
+// What the host of the camera hack asks of the page's side for a frame left
+// on screen with a fit its own depth does not match (row 1207, continuation
+// 3): a new picture (the signal a real change of its window gives), the frame
+// presented again flat, or only said (the frame is drawn with the views
+// together already).
+// SwapChainOptions::stereoPresentFlags: the frame on screen again, flat; and
+// the person is interacting with the page (a mouse button held, or a key or a
+// button pressed or released less than 300 ms ago), so its frames are drawn by
+// itself in answer to that input.
+constexpr uint8_t kStereoPresentFlatAgain = 1;
+constexpr uint8_t kStereoPresentInteracting = 2;
+
+enum class StereoRedraw : uint8_t {
+  Signal = 1,
+  Flat = 2,
+  Told = 3,
 };
 
 struct SwapChainOptions final {
@@ -853,13 +875,20 @@ struct SwapChainOptions final {
   bool flatXR = false;
   // The camera hack (WebGLStereoCamera.h): the canvas presents both eyes.
   bool stereoCamera = false;
-  uint8_t padding2 = 0;
+  // The camera hack (StereoPresentFlags): present the frame on screen again
+  // with the left eye's picture in both eyes (the host asked for it,
+  // StereoRedraw::Flat; a frame the page drew since is presented as drawn),
+  // and whether the person is interacting with the page.
+  uint8_t stereoPresentFlags = 0;
   // The person's depth limits for the window the canvas is in, in tenths of a
   // pixel of a view 1920 wide (0: not known): how far in front of the screen
   // the zero-parallax plane may let the nearest thing come.
   uint16_t stereoPopped = 0;
   uint16_t stereoSunk = 0;
-  uint16_t padding3 = 0;
+  // The width of the view the limits are in, in the output's pixels (0: not
+  // known, taken as 1920): half of one of them is the smallest difference the
+  // camera hack acts on.
+  uint16_t stereoOutputWidth = 0;
   // An immersive session on the flat display: its projection's depth range
   // (StereoCamera::depthA and depthNumerator, 0 when not given).
   float stereoDepthA = 0.0f;
@@ -873,8 +902,9 @@ struct SwapChainOptions final {
   auto MutTiedFields() {
     return std::tie(remoteTextureId, remoteTextureOwnerId, bgra,
                     forceAsyncPresent, stereoMode, flatXR, stereoCamera,
-                    padding2, stereoPopped, stereoSunk, padding3, stereoDepthA,
-                    stereoDepthNumerator, stereoViewRatio);
+                    stereoPresentFlags, stereoPopped, stereoSunk,
+                    stereoOutputWidth, stereoDepthA, stereoDepthNumerator,
+                    stereoViewRatio);
   }
 };
 

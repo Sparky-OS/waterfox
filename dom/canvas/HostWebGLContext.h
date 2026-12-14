@@ -234,6 +234,7 @@ class HostWebGLContext final : public SupportsWeakPtr {
   // Child-ward
 
   void JsWarning(const std::string&) const;
+  void StereoRedraw(webgl::StereoRedraw) const;
 
   // -
   // Creation and destruction
